@@ -189,6 +189,19 @@ class ClaimTests(unittest.TestCase):
         self.assertEqual(expired["result"], "INACTIVE")
         self.assertFalse(expired["needs_attention"])
 
+    def test_status_view_details_is_not_a_signin(self):
+        # 活动已结束时服务端仍返回一个 VIEW_DETAILS / CLAIMED 活动，
+        # 它不代表领过积分，不能让界面显示「已签到」。
+        view = {"campaignId": "id-view", "campaignKey": "act-view",
+                "actionType": "VIEW_DETAILS", "claimStatus": "CLAIMED",
+                "startAt": NOW - 3600, "endAt": NOW + 3600}
+        out, code = qoder.run_status(FakeApi({"campaigns": [view]}))
+        self.assertEqual(code, 0)
+        self.assertEqual(out["result"], "OK")
+        self.assertFalse(out["benefit_claimable"])
+        self.assertIn("没有可领取", out["report"])
+        self.assertEqual(out["campaigns"][0]["action"], "VIEW_DETAILS")
+
     def test_auth_and_http_failures(self):
         rejected = qoder.claim_once(FakeApi({}, list_code=401))
         self.assertEqual(rejected["result"], "AUTH_REJECTED")

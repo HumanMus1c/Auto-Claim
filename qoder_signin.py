@@ -1151,9 +1151,16 @@ def run_status(api):
             "active": _is_active(campaign, now),
             "window": _window(campaign),
         })
-    out = _result("OK", "共 %s 个活动" % len(rows), http=code, campaigns=rows,
+    # VIEW_DETAILS 这类活动即使 claimStatus=CLAIMED 也不是「领积分签到」。
+    # 没有发币活动就明确说清楚，避免界面拿历史/无关活动画出「已签到」。
+    benefit = [c for c in rows
+               if c["action"] == "CLAIM_BENEFIT" and c["active"]]
+    report = ("共 %s 个活动" % len(rows) if benefit else
+              "当前没有可领取的 Credits 活动（活动可能已结束）")
+    out = _result("OK", report, http=code, campaigns=rows,
                   show_campaign=payload.get("showCampaign"),
-                  claimable=payload.get("claimable"))
+                  claimable=payload.get("claimable"),
+                  benefit_claimable=bool(select_campaigns(payload, now)["todo"]))
     return out, 0
 
 

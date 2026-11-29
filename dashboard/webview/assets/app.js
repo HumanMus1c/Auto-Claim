@@ -2512,9 +2512,9 @@ function renderQoderAccount(status, doctor) {
     accountStateElement(stateText, stateKind, doctor && doctor.report));
   card.appendChild(head);
 
-  const campaigns = (status && status.campaigns) || [];
-  const todo = campaigns.filter((c) => c.active && c.status === 'CLAIMABLE');
-  const claimed = campaigns.filter((c) => c.active && c.status === 'CLAIMED');
+  const campaigns = qoderBenefitCampaigns(status);
+  const todo = campaigns.filter((c) => c.status === 'CLAIMABLE');
+  const claimed = campaigns.filter((c) => c.status === 'CLAIMED');
   const credits = todo.length ? qoderSum(todo, 'credits')
     : (claimed.length ? qoderSum(claimed, 'credits') : null);
   let creditsHint = status ? '当前没有可领取活动' : '尚未查询活动';
@@ -2573,9 +2573,9 @@ function renderQoderAccount(status, doctor) {
 }
 
 function renderQoderCards(status, doctor) {
-  const campaigns = (status && status.campaigns) || [];
-  const todo = campaigns.filter((c) => c.active && c.status === 'CLAIMABLE');
-  const claimed = campaigns.filter((c) => c.active && c.status === 'CLAIMED');
+  const campaigns = qoderBenefitCampaigns(status);
+  const todo = campaigns.filter((c) => c.status === 'CLAIMABLE');
+  const claimed = campaigns.filter((c) => c.status === 'CLAIMED');
   const todoCredits = qoderSum(todo, 'credits');
   const claimedCredits = qoderSum(claimed, 'credits');
   const keys = (list) => list.map((c) => c.campaign || '?').join('、');
@@ -2632,6 +2632,8 @@ function renderQoderCards(status, doctor) {
 
 function qoderCampaignTag(campaign) {
   if (!campaign.active) return ['非活动期', 'locked'];
+  if (campaign.action && campaign.action !== 'CLAIM_BENEFIT')
+    return ['非签到活动', 'locked'];
   if (campaign.status === 'CLAIMABLE') return ['可领取', 'buddy'];
   if (campaign.status === 'CLAIMED') return ['已领取', 'claimed'];
   return [campaign.status || '未知', 'locked'];
@@ -2649,7 +2651,8 @@ function renderQoderCampaigns(status) {
 
   campaigns.forEach((c) => {
     const el = document.createElement('div');
-    el.className = 'qcamp' + (c.status === 'CLAIMED' ? ' claimed' : '');
+    el.className = 'qcamp' + (c.action === 'CLAIM_BENEFIT'
+      && c.status === 'CLAIMED' ? ' claimed' : '');
 
     const top = document.createElement('div');
     top.className = 'qcamp-top';
@@ -2765,9 +2768,15 @@ function qoderDotState(status, doctor, healthy, desktop) {
   return { kind, missing: false, title };
 }
 
+/** 只有 CLAIM_BENEFIT 活动才代表"领积分签到"：VIEW_DETAILS 之类
+ *  的活动即使 claimStatus=CLAIMED 也不能算今日已签到。 */
+function qoderBenefitCampaigns(status) {
+  return ((status && status.campaigns) || [])
+    .filter((c) => c && c.action === 'CLAIM_BENEFIT' && c.active);
+}
+
 function qoderCampaignSummary(status) {
-  const active = ((status && status.campaigns) || [])
-    .filter((c) => c && c.active);
+  const active = qoderBenefitCampaigns(status);
   return {
     active,
     todo: active.filter((c) => c.status === 'CLAIMABLE'),
