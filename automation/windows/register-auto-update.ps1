@@ -45,7 +45,7 @@ $trigger = New-ScheduledTaskTrigger -Once -At $start `
 $settings = New-ScheduledTaskSettingsSet `
     -StartWhenAvailable:$false -WakeToRun:$false `
     -ExecutionTimeLimit (New-TimeSpan -Minutes 30) `
-    -MultipleInstances IgnoreNew `
+    -MultipleInstances IgnoreNew -Hidden `
     -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 
 $principal = New-ScheduledTaskPrincipal `

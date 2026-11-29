@@ -10,6 +10,7 @@ JS 通过 window.pywebview.api.* 调用这里的函数。
   - 路径与超时集中在这里，前端只管渲染
   - 计划任务通过 --service / --qoder-service / --trae-service 三个无窗口
     入口回调本 exe，三条链路都不依赖系统 Python
+  - --tray 让控制台只进托盘、不显示窗口也不抢焦点，供计划任务失败后唤起
 """
 
 import io
@@ -23,6 +24,12 @@ import time
 
 # _locate_signin() 走过的候选路径，失败时供界面展示排查线索
 SEARCHED = []
+
+# --tray：只创建托盘图标，不显示窗口、不置前。计划任务失败后在托盘里
+# 留一个入口，用户想看时点图标再开窗。
+TRAY_ONLY = "--tray" in sys.argv
+CREATE_NO_WINDOW = 0x08000000
+DETACHED_PROCESS = 0x00000008
 
 
 def _base_dir():
@@ -2792,11 +2799,11 @@ def _console_command():
 
 
 def _surface_console(kind, previous=None):
-    """是否把控制台叫到用户面前；返回一句结果说明（写进失败记录）。
+    """失败后把控制台放进托盘；返回一句结果说明（写进失败记录）。
 
-    默认不唤起：签到与失败自愈都留在计划任务的 silent 进程里，控制台只在
-    用户手动打开时运行。要恢复旧的「失败时弹窗」行为，显式设置
-    WORKBUDDY_SURFACE_CONSOLE=1；旧的 WORKBUDDY_NO_SURFACE=1 仍可强制关闭。
+    默认不唤起。显式设置 WORKBUDDY_SURFACE_CONSOLE=1 后，失败时以 --tray
+    启动：没有窗口、不抢焦点、没有终端命令行。控制台已经存在（窗口态或
+    托盘态）时直接退出，不再拉起第二份。WORKBUDDY_NO_SURFACE=1 强制关闭。
     """
     if (os.name != "nt"
             or os.environ.get("WORKBUDDY_NO_SURFACE") == "1"
@@ -2811,21 +2818,22 @@ def _surface_console(kind, previous=None):
     if time.time() - last < SURFACE_COOLDOWN:
         return "cooldown"
 
+    # 去重只用互斥量 + 进程名，不依赖「有没有可见窗口」：托盘态没有
+    # 窗口，只按窗口找会把已经开着的实例误判为不存在。
     try:
         import win_guard
-        # find_own_window() 只看本进程的窗口；服务进程没有界面，永远返回
-        # None。要判断「控制台是否已经开着」，必须按 exe 名找别的进程。
-        if (getattr(sys, "frozen", False)
-                and win_guard.find_window_by_process(
-                    os.path.basename(sys.executable),
-                    exclude_pid=os.getpid())):
-            win_guard.activate_existing_window()
-            return "activated"
+        process_name = (os.path.basename(sys.executable)
+                        if getattr(sys, "frozen", False) else None)
+        if win_guard.instance_running(process_name, exclude_pid=os.getpid()):
+            return "already-running"
     except Exception as exc:
-        _trace("激活已有窗口失败: %r" % (exc,))
+        _trace("检查已有控制台失败: %r" % (exc,))
 
     try:
         argv, cwd = _console_command()
+        # --tray 放在末尾即可：源码模式 argv=[pythonw, app.py]，
+        # sys.argv[1] 仍是 --tray；打包模式 argv=[exe] 同理。
+        argv = list(argv) + ["--tray"]
         # 清掉 PyInstaller 传给子进程的临时解包目录：不清的话，新进程会
         # 复用本进程的 _MEIxxxx，而本进程退出时会把那个目录删掉——窗口
         # 起来几秒后就因为找不到 Python.Runtime.dll 崩掉（实测如此）。
@@ -2834,13 +2842,12 @@ def _surface_console(kind, previous=None):
                     "_PYI_ARCHIVE_FILE", "_PYI_PARENT_PROCESS_LEVEL"):
             env.pop(key, None)
         env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
-        kwargs = {}
-        if os.name == "nt":
-            kwargs["creationflags"] = 0x00000008   # DETACHED_PROCESS
+        flags = DETACHED_PROCESS | CREATE_NO_WINDOW
         subprocess.Popen(argv, cwd=cwd, env=env, close_fds=True,
                          stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, **kwargs)
+                         stderr=subprocess.DEVNULL,
+                         creationflags=flags)
     except Exception as exc:
         return "failed: %s" % exc
     return "launched"
@@ -2966,25 +2973,9 @@ def main():
             guard_handle, already_running = None, False
 
         if already_running:
-            _trace("检测到已有实例，尝试激活已有窗口")
-            try:
-                state = win_guard.activate_existing_window()
-            except Exception as exc:
-                _trace("激活已有实例失败: %r" % (exc,))
-                state = "missing"
-
-            message = None
-            warning = False
-            if state == "hung":
-                message = ("Auto-Claim 控制台已在运行，但现有窗口无响应。\n\n"
-                           "看门狗（默认开启）会自动结束它；也可以稍后重试，"
-                           "或在任务管理器中结束 Auto-Claim-dashboard.exe。")
-                warning = True
-            elif state == "missing":
-                message = ("Auto-Claim 控制台已在运行，但暂时找不到窗口。\n"
-                           "请稍等片刻后再试。")
-            if message:
-                win_guard.show_message(message, title, warning=warning)
+            # 已有实例（窗口态或托盘态）就安静退出：不激活窗口、不弹
+            # MessageBox、不抢前台焦点。用户想看时自己点托盘图标。
+            _trace("检测到已有实例，直接退出，不重复拉起控制台")
             return
 
     # 创建窗口前先探测系统主题：原生窗口背景色和首帧图标都要立刻匹配，
@@ -3025,6 +3016,9 @@ def main():
                 dark=_system_dark(),
                 tray=os.environ.get("WORKBUDDY_TRAY", "1") != "0",
                 on_theme=_on_system_theme,
+                # 托盘态窗口一直是隐藏的：点图标要走 pywebview 的
+                # window.show()，直接 ShowWindow 会绕过它的状态同步。
+                tray_on_activate=(lambda: window.show()) if TRAY_ONLY else None,
             )
             if manager.start():
                 icon_holder["manager"] = manager
@@ -3069,7 +3063,7 @@ def main():
         min_size=(940, 640),
         # 先隐藏：WebView2 初始化 + 首次导航期间窗口只有一块主题底色
         # （就是之前看到的"空白窗口"），等页面首帧就绪后再显示。
-        hidden=not instant_window,
+        hidden=TRAY_ONLY or not instant_window,
         background_color="#202020" if initial_theme["dark"] else "#f3f3f3",
     )
     # 立刻绑定：bootstrap / system_theme 等调用发生在 start() 之前，
@@ -3130,22 +3124,35 @@ def main():
             # 正常不会超时。真失败也不能让启动流程崩掉。
             _trace("窗口显示失败: %r" % (exc,))
 
-    ready_event = getattr(window.events, "_pywebviewready", None)
-    if ready_event is not None:
-        ready_event += _reveal_window
-    window.events.loaded += _reveal_window
+    if not TRAY_ONLY:
+        ready_event = getattr(window.events, "_pywebviewready", None)
+        if ready_event is not None:
+            ready_event += _reveal_window
+        window.events.loaded += _reveal_window
 
-    def _reveal_fallback():
-        time.sleep(5)
-        if not revealed["done"]:
-            _trace("窗口显示兜底触发：页面迟迟未就绪")
-            _reveal_window()
+        def _reveal_fallback():
+            time.sleep(5)
+            if not revealed["done"]:
+                _trace("窗口显示兜底触发：页面迟迟未就绪")
+                _reveal_window()
 
-    threading.Thread(target=_reveal_fallback, daemon=True).start()
+        threading.Thread(target=_reveal_fallback, daemon=True).start()
+    else:
+        # 隐藏窗口不会触发 shown 事件，托盘图标要自己挂载。等拿到
+        # HWND 后再启动，失败只记日志，不影响托盘进程常驻。
+        def _start_icons_for_tray():
+            for _ in range(40):
+                if _window_handle(window):
+                    _start_native_icons()
+                    return
+                time.sleep(0.25)
+            _trace("托盘态始终拿不到窗口句柄，图标未挂载")
+
+        threading.Thread(target=_start_icons_for_tray, daemon=True).start()
 
     # UI 看门狗：窗口创建后开始等主窗口，连续几次 WM_NULL 超时就退出，
     # 避免卡死的 WebView2 窗口把 DWM/任务栏一起拖住。
-    if (win_guard is not None
+    if (win_guard is not None and not TRAY_ONLY
             and os.environ.get("WORKBUDDY_WATCHDOG", "1") != "0"):
         try:
             watchdog = win_guard.UIWatchdog(
@@ -3190,7 +3197,7 @@ def main():
 if __name__ == "__main__":
     # 计划任务走无窗口服务分支，不创建 WebView2，也不触发单实例锁。
     # 三个入口一一对应三张计划任务卡片，任务运行时完全不依赖系统 Python。
-    _entry = sys.argv[1] if len(sys.argv) > 1 else ""
+    _entry = next((a for a in sys.argv[1:] if a != "--tray"), "")
     if _entry == "--service":
         sys.exit(_service_main(sys.argv[2:]))
     if _entry == "--qoder-service":

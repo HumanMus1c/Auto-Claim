@@ -48,6 +48,21 @@ class SingleInstanceTest(unittest.TestCase):
                 "__no_such_process__.exe", retry_s=0),
             "missing")
 
+    def test_instance_running_detects_held_mutex(self):
+        name = r"Local\WorkBuddyDashboard.TestInstance.%d" % os.getpid()
+        self.assertFalse(win_guard.instance_running(name=name))
+        handle, already = win_guard.acquire_single_instance(name)
+        try:
+            self.assertTrue(win_guard.instance_running(name=name))
+        finally:
+            win_guard.release_single_instance(handle)
+        self.assertFalse(win_guard.instance_running(name=name))
+
+    def test_process_lookup_uses_exe_name_not_window(self):
+        # python 正在运行，但测试进程没有可见窗口；按进程名仍应找到。
+        self.assertIsNotNone(
+            win_guard.find_process_by_name(os.path.basename(sys.executable)))
+
 
 class ResponsivenessTest(unittest.TestCase):
 

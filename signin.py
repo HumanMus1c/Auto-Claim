@@ -32,10 +32,10 @@ WORKBUDDY_AUTH_FILE 指定。任何模式下都不会打印令牌，可安全分
   python signin.py claim          # 仅领取签到（调试，幂等）
   python signin.py all            # 查签到状态 + 领取（调试）
 
-计划任务的 silent* 动作把客户端拉起推迟到「真的要领取」时：探测是否已签到
-是纯 HTTP 查询，不需要桌面端在线，已签到时全程不再拉起客户端；同一轮最多
-拉起一次；跨轮由 client_launcher 的进程检查兜底。设置 AUTO_CLAIM_LAUNCH_CLIENT=0
-可整体关闭；手工命令（auto / status / doctor 等）永远不拉起。
+计划任务的 silent* 动作默认不拉起桌面端：探测是否已签到、调用领取接口都
+只需要本地凭据和 HTTP。确实需要托盘图标时，显式设置 AUTO_CLAIM_LAUNCH_CLIENT=1
+才会在确认未签、即将领取时按需拉起（每轮最多一次）。手工命令
+（auto / status / doctor 等）永远不拉起。
 """
 
 import base64

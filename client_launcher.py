@@ -1,8 +1,10 @@
 """计划任务专用的客户端拉起助手。
 
-定时签到只依赖本机登录态；如果目标桌面端没有运行，Electron 客户端可能不会
-及时刷新凭据，托盘图标也不在。签到脚本在确认「真的要领取」或凭据需要刷新
-时才会调用本模块（探测「是否已签到」本身是纯 HTTP，不经过这里）：
+签到（探测状态 + 领取）只需要本机凭据和 HTTP，不需要前端在线，因此本模块
+**默认不启用**：``ensure_client_running()`` 直接返回 ``disabled``，绝不拉起桌面端。
+
+只有显式设置 ``AUTO_CLAIM_LAUNCH_CLIENT=1`` 才恢复旧行为——在确认未签、
+即将领取时按需拉起（已在运行则跳过），用于确实需要托盘图标的场景：
 
 * 已在运行：什么都不做；
 * 未运行：按环境变量 / 注册表 / 常见安装目录找到可执行文件，用隐藏窗口的
@@ -10,7 +12,6 @@
 * 找不到或启动失败：返回状态，由调用方继续签到，不阻断主流程。
 
 仅 Windows 生效。其他平台返回 ``unsupported``，不会尝试启动桌面端。
-设置 ``AUTO_CLAIM_LAUNCH_CLIENT=0`` 可整体关闭该行为。
 
 计划任务的默认 ``Priority=7`` 会让宿主进程以 ``BELOW_NORMAL_PRIORITY_CLASS``
 启动，子进程（桌面端）还会继承 IoPriority / MemoryPriority 的降权值。拉起时显式
@@ -89,8 +90,9 @@ _ICON_SUFFIX = re.compile(r",\s*-?\d+\s*$")
 
 
 def _enabled():
+    # 默认关闭：签到本身不需要前端。只有显式 opt-in 才恢复拉起行为。
     value = os.environ.get(ENV_SWITCH, "").strip().lower()
-    return value not in ("0", "false", "no", "off")
+    return value in ("1", "true", "yes", "on")
 
 
 def _is_file(path):

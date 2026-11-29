@@ -23,9 +23,9 @@ Windows 上凭据由 DPAPI + AES-256-GCM 保护，macOS 上由钥匙串 + AES-12
   python qoder_signin.py auto --dry-run   # 只报告会领到什么
   python qoder_signin.py auto --once      # 不做网络重试
 
-计划任务的 silent 动作把客户端拉起推迟到「真的要领取」时：活动列表查询
-（探测是否已领取）是纯 HTTP 请求，桌面端在不在都一样，已领取时全程不拉起；
-同一轮最多拉起一次。设置 AUTO_CLAIM_LAUNCH_CLIENT=0 可整体关闭。
+计划任务的 silent 动作默认不拉起桌面端：活动列表查询（探测是否已领取）和
+领取请求都只需要本地凭据 + HTTP。确实需要托盘图标时，显式设置
+AUTO_CLAIM_LAUNCH_CLIENT=1 才会在确认有可领取项时按需拉起（每轮最多一次）。
 
 退出码：0 已领/今日已领/无活动；1 失败；2 没有登录态或参数错误。
 """

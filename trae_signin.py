@@ -30,9 +30,9 @@ CLI:
   python trae_signin.py usage
   python trae_signin.py import-local
 
-计划任务的 silent 动作把客户端拉起推迟到「真的要签到」时：签到状态查询
-（探测是否已签到）是纯 HTTP + 本地账号文件，桌面端在不在都一样，已签到时
-全程不拉起；同一轮最多拉起一次。设置 AUTO_CLAIM_LAUNCH_CLIENT=0 可整体关闭。
+计划任务的 silent 动作默认不拉起桌面端：签到状态查询和领取接口都只需要
+本地账号文件 + HTTP。确实需要托盘图标时，显式设置 AUTO_CLAIM_LAUNCH_CLIENT=1
+才会在确认未签、即将领取时按需拉起（每轮最多一次）。
 
 退出码：0 成功/已签到；1 部分或全部失败；2 没有账号/登录态或参数错误。
 """

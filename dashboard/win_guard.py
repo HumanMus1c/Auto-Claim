@@ -57,6 +57,7 @@ MB_ICONWARNING = 0x00000030
 MB_SETFOREGROUND = 0x00010000
 
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+TH32CS_SNAPPROCESS = 0x00000002
 
 # 卡死转储：只需要线程栈，不要整份内存
 GENERIC_WRITE = 0x40000000
@@ -226,6 +227,70 @@ def find_window_by_process(process_name, exclude_pid=None):
 
     _user32.EnumWindows(callback_type(callback), 0)
     return best[0]
+
+
+def find_process_by_name(process_name, exclude_pid=None):
+    """按 exe 文件名枚举进程；托盘态/启动中的实例没有可见窗口也能找到。"""
+    if not _IS_WINDOWS or not process_name:
+        return None
+    wanted = str(process_name).lower()
+    try:
+        kernel32 = _kernel32
+        kernel32.CreateToolhelp32Snapshot.argtypes = (
+            wintypes.DWORD, wintypes.DWORD)
+        kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        kernel32.Process32FirstW.argtypes = (wintypes.HANDLE, ctypes.c_void_p)
+        kernel32.Process32FirstW.restype = wintypes.BOOL
+        kernel32.Process32NextW.argtypes = (wintypes.HANDLE, ctypes.c_void_p)
+        kernel32.Process32NextW.restype = wintypes.BOOL
+
+        class PROCESSENTRY32W(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+                ("th32ProcessID", wintypes.DWORD),
+                ("th32DefaultHeapID", ctypes.c_size_t),
+                ("th32ModuleID", wintypes.DWORD), ("th32Threads", wintypes.DWORD),
+                ("th32ParentProcessID", wintypes.DWORD),
+                ("pcPriClassBase", ctypes.c_long), ("dwFlags", wintypes.DWORD),
+                ("szExeFile", wintypes.WCHAR * 260),
+            ]
+
+        snapshot = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+        if not snapshot or snapshot == ctypes.c_void_p(-1).value:
+            return None
+        try:
+            entry = PROCESSENTRY32W()
+            entry.dwSize = ctypes.sizeof(entry)
+            ok = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+            while ok:
+                pid = int(entry.th32ProcessID)
+                if (pid and pid != exclude_pid
+                        and str(entry.szExeFile).lower() == wanted):
+                    return pid
+                ok = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+        finally:
+            kernel32.CloseHandle(snapshot)
+    except Exception:
+        pass
+    return None
+
+
+def instance_running(process_name=None, name=MUTEX_NAME, exclude_pid=None):
+    """是否已有控制台实例（窗口态或托盘最小化态）在运行。
+
+    只读探测：互斥量存在即说明 GUI 进程持有它；进程名兜住「刚启动、
+    还没拿到锁」的窗口。绝不在这里激活窗口或抢焦点。
+    """
+    if not _IS_WINDOWS:
+        return False
+    handle = _kernel32.CreateMutexW(None, False, name)
+    if handle:
+        error = ctypes.get_last_error()
+        _kernel32.CloseHandle(handle)
+        if error == ERROR_ALREADY_EXISTS:
+            return True
+    return bool(process_name and find_process_by_name(
+        process_name, exclude_pid=exclude_pid))
 
 
 def acquire_single_instance(name=MUTEX_NAME):

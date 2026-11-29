@@ -107,7 +107,7 @@
 - 「立即运行」只启动第一个可运行的任务（优先签到任务），避免两个任务同时进入签到 / 成长中心。
 - 状态在空闲时每 3 分钟刷新一次，任务运行中每 20 秒刷新一次；停在 Qoder / Trae 页或窗口不可见时跳过轮询。
 - 打包运行时任务动作是 `Auto-Claim-dashboard.exe --service silent` / `--service silent-poll`，因此三个计划任务都不需要系统 Python；Qoder / Trae 在能找到系统 `pythonw.exe` 时优先用它，找不到才退回 `--qoder-service` / `--trae-service`。
-- **失败会自愈，但不弹窗**：任务失败时把原文写进失败记录，自动重新导入本机登录态后重试一次，结果回写记录；签到与自愈全程留在计划任务的 silent 进程里，控制台只在用户手动打开时运行。Trae 的「没有会话 Cookie 可续期，请重新导入本机登录态」就走这条链路。需要恢复旧的失败弹窗行为时设置 `WORKBUDDY_SURFACE_CONSOLE=1`。
+- **失败会自愈，且不打断你**：任务失败时把原文写进失败记录，自动重新导入本机登录态后重试一次，结果回写记录。若显式设置 `WORKBUDDY_SURFACE_CONSOLE=1`，失败后控制台只以 `--tray` 托盘态启动：没有窗口、没有终端命令行、不抢前台焦点；控制台已经存在（窗口态或托盘态）时不再拉起第二份，点托盘图标即可打开。Trae 的「没有会话 Cookie 可续期，请重新导入本机登录态」就走这条链路。
 - 若安装时报 `0x80070005`（拒绝访问），用登录 WorkBuddy 的同一 Windows 账号、以管理员身份启动控制台后再安装。提权只用于注册任务，任务本身仍以普通权限运行。
 
 ### 🎁 Qoder CN 独立监控页
@@ -303,12 +303,12 @@ Auto-Claim-dashboard.exe
 
 | 场景 | WorkBuddy 任务动作 | Qoder 任务动作 | Trae 任务动作 |
 |---|---|---|---|
-| 打包运行 | `Auto-Claim-dashboard.exe --service silent` / `--service silent-poll` | `pythonw.exe qoder_signin.py silent` | `pythonw.exe trae_signin.py silent` |
-| 源码运行 | `pythonw.exe dashboard/webview/app.py --service silent` / `--service silent-poll` | 同上 | 同上 |
+| 打包运行 | `Auto-Claim-dashboard.exe --service silent` / `--service silent-poll` | `Auto-Claim-dashboard.exe --qoder-service silent` | `Auto-Claim-dashboard.exe --trae-service silent` |
+| 源码运行 | `pythonw.exe dashboard/webview/app.py --service silent` / `--service silent-poll` | `pythonw.exe dashboard/webview/app.py --qoder-service silent` | `pythonw.exe dashboard/webview/app.py --trae-service silent` |
 
-`--service` 分支不创建 WebView2，也不触发单实例锁，直接调用控制台后端的 `_invoke()`，最终仍然走 `signin.py` 的 `_run()`。因此计划任务和手工执行使用同一套签到逻辑。
+`--service` / `--qoder-service` / `--trae-service` 分支不创建 WebView2，也不触发单实例锁，直接调用控制台后端的 `_invoke()` / `main()`，最终仍然走对应签到脚本的逻辑。因此计划任务和手工执行使用同一套签到逻辑；失败时才由控制台的失败处理链决定是否以 `--tray` 托盘态唤回面板。
 
-计划任务**不会为了探测「今日是否已签到」而拉起目标客户端**：状态查询只用本地凭据 + HTTP，桌面端在不在都一样。拉起被推迟到唯一真正需要的时候——状态确认未签、即将调用领取接口；凭据解密失败如实报错，不再拉起重试。同一轮签到流程最多拉起一次，已签到时全程零拉起；跨轮由 `client_launcher` 的进程检查兜底，客户端已在运行就直接跳过。确需拉起时按 `WORKBUDDY_EXE` / `QODER_EXE` / `TRAE_EXE`、注册表和常见安装目录定位可执行文件，以隐藏窗口方式启动并把顶层窗口隐藏到托盘；已在运行则跳过。手工命令（`auto` / `status` / `doctor` 等）永远不拉起。找不到客户端或启动失败只跳过，不影响签到本身。设置 `AUTO_CLAIM_LAUNCH_CLIENT=0` 可整体关闭该行为。
+计划任务**不会为了探测「今日是否已签到」而拉起目标客户端**：状态查询和领取接口只用本地凭据 + HTTP，桌面端在不在都一样，凭据解密失败如实报错。确实需要托盘图标时，显式设置 `AUTO_CLAIM_LAUNCH_CLIENT=1` 才会在确认未签、即将领取时按需拉起（每轮最多一次）；按 `WORKBUDDY_EXE` / `QODER_EXE` / `TRAE_EXE`、注册表和常见安装目录定位可执行文件，以隐藏窗口方式启动并把顶层窗口隐藏到托盘。手工命令（`auto` / `status` / `doctor` 等）永远不拉起。
 
 #### 计划任务降权继承的修复
 
@@ -326,7 +326,7 @@ Get-ScheduledTask -TaskName WorkBuddyAutoSignin,WorkBuddyGrowthPoll,QoderDailyCr
 
 不改的话，已注册的任务仍保留 `Priority=7`。
 
-如果所在环境禁用了上述信息类调用，可设置 `AUTO_CLAIM_LAUNCH_VIA_SHELL=1`，改为委托 `explorer.exe` 启动客户端，从源头断开优先级与 Job 继承链。若根本不需要自动拉起桌面端，设置 `AUTO_CLAIM_LAUNCH_CLIENT=0` 即可。
+如果所在环境禁用了上述信息类调用，可设置 `AUTO_CLAIM_LAUNCH_VIA_SHELL=1`，改为委托 `explorer.exe` 启动客户端，从源头断开优先级与 Job 继承链。自动拉起桌面端默认关闭；需要时设置 `AUTO_CLAIM_LAUNCH_CLIENT=1` 即可。
 
 其它机器同步代码后如何检查、重建 exe、更新已注册的任务，见 **[同步代码后如何更新计划任务](docs/scheduled-task-update.md)**。
 
@@ -450,7 +450,7 @@ Windows 上预算必须小于对应计划任务的 `ExecutionTimeLimit`（签到
 | `WORKBUDDY_SIGNIN_LOG` | `silent` 模式日志路径（默认 `signin.log`） |
 | `WORKBUDDY_BUDGET_SECONDS` | 单次运行网络请求时间预算；非法值会夹到安全范围并附 `config_warning` |
 | `WORKBUDDY_GROWTH_LOG_EMPTY` | 设为 `1` 时，轮询空跑也写日志 |
-| `AUTO_CLAIM_LAUNCH_CLIENT` | 全局开关；设为 `0` 时计划任务不再自动拉起桌面端 |
+| `AUTO_CLAIM_LAUNCH_CLIENT` | 全局开关；默认不拉起，设为 `1` 时计划在领取前按需拉起桌面端 |
 | `AUTO_CLAIM_LAUNCH_VIA_SHELL` | 设为 `1` 时改由 `explorer.exe` 委托启动客户端，彻底断开计划任务的优先级与 Job 继承 |
 
 </details>
@@ -501,7 +501,7 @@ Windows 上预算必须小于对应计划任务的 `ExecutionTimeLimit`（签到
 | `WORKBUDDY_DISABLE_GPU` | `1` 时给 WebView2 加 `--disable-gpu`，排查 DirectComposition 卡死 |
 | `WORKBUDDY_INSTANT_WINDOW` | `1` 时恢复「窗口立刻显示」，不等首帧 |
 | `WORKBUDDY_TRAY` | `0` 时不创建托盘图标（调试 / 截图用） |
-| `WORKBUDDY_SURFACE_CONSOLE` | `1` 时恢复「任务失败后主动拉起控制台」的旧行为；默认不设置，签到完全由计划任务托管 |
+| `WORKBUDDY_SURFACE_CONSOLE` | `1` 时失败后以托盘态拉起控制台（无窗口/无焦点/去重）；默认不设置，签到完全由计划任务托管 |
 | `WORKBUDDY_NO_SURFACE` | `1` 时强制关闭拉起窗口，优先于 `WORKBUDDY_SURFACE_CONSOLE`（兼容旧配置） |
 
 </details>

@@ -100,8 +100,8 @@ foreach ($n in $tasks) {
 已经开着的控制台需要重启。
 
 ```powershell
-# 完全不自动拉起桌面端（签到仍继续，只是不检查/启动 WorkBuddy / Qoder / Trae）
-[Environment]::SetEnvironmentVariable('AUTO_CLAIM_LAUNCH_CLIENT','0','User')
+# 恢复「领取前拉起桌面端」的旧行为（默认关闭，签到本身不需要前端）
+[Environment]::SetEnvironmentVariable('AUTO_CLAIM_LAUNCH_CLIENT','1','User')
 
 # 或：改由 explorer.exe 委托启动，彻底断开计划任务的优先级与 Job 继承链
 [Environment]::SetEnvironmentVariable('AUTO_CLAIM_LAUNCH_VIA_SHELL','1','User')
@@ -161,12 +161,12 @@ silent 动作的入口推迟到真正需要的时候：
 - 状态查询（WorkBuddy 的 `checkin-activity-status`、Qoder 的活动列表、Trae 的
   `checkin_credits/status`）只用本地凭据 + HTTP，桌面端在不在都一样；已签到时
   全程零拉起。
-- 只有确认未签、即将调用领取接口时才会拉起一次客户端。凭据解密失败如实报错，
-  不再拉起重试（实测拉起也救不回，只会每次任务多拉一份）。同一轮签到流程最多
-  拉起一次；`client_launcher` 原有的进程检查继续兜住跨轮重复。
+- 领取接口同样是纯 HTTP，默认不拉起桌面端。凭据解密失败如实报错，不再拉起
+  重试（实测拉起也救不回，只会每次任务多拉一份）。确实需要托盘图标时显式设置
+  `AUTO_CLAIM_LAUNCH_CLIENT=1`，才会在确认未签、即将领取时按需拉起（每轮最多一次）。
 - 手工命令（`auto` / `status` / `doctor` 等）永远不拉起。
 
 这项改动只涉及 Python 脚本，不改任务注册、优先级或触发时刻，**无需重装计划任务**。
 源码运行拉完代码即生效；打包版仍需按第 0 步重建 exe。原来的
-`AUTO_CLAIM_LAUNCH_CLIENT=0` 开关依然有效，用来彻底关闭自动拉起。
+自动拉起默认关闭；`AUTO_CLAIM_LAUNCH_CLIENT=1` 用来显式恢复领取前拉起。
 

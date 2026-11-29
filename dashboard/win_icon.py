@@ -348,13 +348,14 @@ class IconManager:
     """把窗口图标、任务栏图标和托盘图标绑定到系统主题。"""
 
     def __init__(self, hwnd, assets, dark=False, interval=2.0,
-                 tray=True, on_theme=None):
+                 tray=True, on_theme=None, tray_on_activate=None):
         self.hwnd = int(hwnd or 0)
         self.assets = assets
         self.interval = max(0.5, float(interval))
         self._dark = bool(dark)
         self._tray_enabled = bool(tray) and _IS_WINDOWS
         self._on_theme = on_theme
+        self._tray_on_activate = tray_on_activate
         self._tray = None
         self._icons = {}
         self._stop = threading.Event()
@@ -367,7 +368,8 @@ class IconManager:
         if self._tray_enabled:
             path = icon_path(self.assets, self._dark)
             if path:
-                self._tray = TrayIcon(self.hwnd, path, TRAY_TOOLTIP)
+                self._tray = TrayIcon(self.hwnd, path, TRAY_TOOLTIP,
+                                      on_activate=self._tray_on_activate)
                 self._tray.start()
         self._thread = threading.Thread(
             target=self._watch, name="wb-native-icons", daemon=True)
@@ -424,8 +426,10 @@ class TrayIcon:
     线程调用，内部通过 PostMessage 切回托盘线程。
     """
 
-    def __init__(self, main_hwnd, icon_path_value, tooltip=TRAY_TOOLTIP):
+    def __init__(self, main_hwnd, icon_path_value, tooltip=TRAY_TOOLTIP,
+                 on_activate=None):
         self._main_hwnd = int(main_hwnd or 0)
+        self._on_activate = on_activate
         self._icon_path = icon_path_value
         self._tooltip = (tooltip or TRAY_TOOLTIP)[:127]
         self._hwnd = None
@@ -590,6 +594,12 @@ class TrayIcon:
             _user32.DestroyMenu(menu)
 
     def _activate(self):
+        if self._on_activate is not None:
+            try:
+                self._on_activate()
+                return
+            except Exception:
+                pass
         hwnd = self._main_hwnd
         if not _is_window(hwnd):
             return
