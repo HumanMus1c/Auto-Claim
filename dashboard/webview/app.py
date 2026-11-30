@@ -2991,6 +2991,21 @@ def main():
 
     api = Api(initial_theme)
 
+    # 关窗 = 隐藏到托盘，进程与托盘图标继续存活；只有托盘菜单「退出」
+    # 才真正结束控制台。old pywebview 的 closed 事件表示进程真的要退了。
+    quitting = {"value": False}
+
+    def _on_closing():
+        if quitting["value"]:
+            return None            # 放行：真的退出
+        try:
+            window.hide()
+            _trace("窗口关闭被拦截：已隐藏到托盘")
+        except Exception as exc:
+            _trace("隐藏到托盘失败: %r" % (exc,))
+            return None            # 隐藏不了就按旧行为退出
+        return False               # pywebview: False = 取消关闭
+
     # 原生图标（标题栏 / 任务栏 / 托盘）由 win_icon 在窗口显示后接管。
     # 这里用可变容器保存，方便 finally 里统一清理，也避免闭包 nonlocal。
     icon_holder = {"manager": None}
@@ -2999,6 +3014,33 @@ def main():
         """系统主题切换时顺手让前端跟随（手动选过主题的由 JS 忽略）。"""
         _trace("Windows 主题切换: dark=%s" % dark)
         api._push("theme", {"dark": bool(dark)})
+
+    # 恢复窗口只走 Win32 ShowWindow（线程安全），不跨线程调 window.show()。
+    def _show_from_tray():
+        hwnd = icon_holder.get("hwnd") or _window_handle(window)
+        if not hwnd or os.name != "nt":
+            return
+        try:
+            import ctypes
+            user32 = ctypes.windll.user32
+            user32.ShowWindowAsync(hwnd, 9)   # SW_RESTORE
+            user32.SetForegroundWindow(hwnd)
+            _trace("托盘恢复：ShowWindow(hwnd=%#x)" % hwnd)
+        except Exception as exc:
+            _trace("托盘恢复失败: %r" % (exc,))
+
+    def _quit_from_tray():
+        """托盘「退出」：放行 closing 并让 webview.start() 返回。"""
+        quitting["value"] = True
+        _trace("托盘退出：结束控制台进程")
+        try:
+            window.destroy()
+        except Exception as exc:
+            _trace("托盘退出 destroy 失败: %r" % (exc,))
+            try:
+                window.close()
+            except Exception as exc2:
+                _trace("托盘退出 close 失败: %r" % (exc2,))
 
     def _start_native_icons():
         """窗口有了 HWND 之后再挂载；失败只记日志，不影响界面。"""
@@ -3009,6 +3051,7 @@ def main():
             if not hwnd:
                 _trace("原生图标: 找不到窗口句柄，跳过")
                 return
+            icon_holder["hwnd"] = hwnd
             import win_icon
             manager = win_icon.IconManager(
                 hwnd,
@@ -3016,9 +3059,10 @@ def main():
                 dark=_system_dark(),
                 tray=os.environ.get("WORKBUDDY_TRAY", "1") != "0",
                 on_theme=_on_system_theme,
-                # 托盘态窗口一直是隐藏的：点图标要走 pywebview 的
-                # window.show()，直接 ShowWindow 会绕过它的状态同步。
-                tray_on_activate=(lambda: window.show()) if TRAY_ONLY else None,
+                # 点托盘图标只做线程安全的 Win32 ShowWindow，
+                # 不跨线程调用 pywebview 的 window.show()。
+                tray_on_activate=_show_from_tray,
+                tray_on_quit=(lambda: _quit_from_tray()),
             )
             if manager.start():
                 icon_holder["manager"] = manager
@@ -3069,6 +3113,7 @@ def main():
     # 立刻绑定：bootstrap / system_theme 等调用发生在 start() 之前，
     # _push 要靠它把结果送回前端
     api._window = window
+    window.events.closing += _on_closing
 
     try:
         geometry = _track_geometry(win_geometry, window, _diag_dir(),

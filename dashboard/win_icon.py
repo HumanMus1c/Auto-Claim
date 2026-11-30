@@ -37,6 +37,8 @@ WM_APP = 0x8000
 
 WM_TRAY = WM_APP + 1
 WM_ICON_THEME = WM_APP + 2
+# 托盘菜单里的「退出」用自定义命令通知主程序真正结束；关闭窗口只隐藏。
+TRAY_CMD_QUIT = 0x0201
 
 ICON_SMALL = 0
 ICON_BIG = 1
@@ -63,6 +65,11 @@ NIF_MESSAGE = 0x00000001
 NIF_ICON = 0x00000002
 NIF_TIP = 0x00000004
 
+# 托盘窗口必须能接收消息，否则 Shell_NotifyIcon 不会把鼠标点击转发给
+# 回调窗口（只有我们自己 PostMessage 的事件才会到达）。
+WS_POPUP = 0x80000000
+
+WM_LBUTTONDOWN = 0x0201
 WM_LBUTTONUP = 0x0202
 WM_LBUTTONDBLCLK = 0x0203
 WM_RBUTTONUP = 0x0205
@@ -74,7 +81,6 @@ TPM_NONOTIFY = 0x0080
 TPM_RETURNCMD = 0x0100
 
 TRAY_CMD_SHOW = 1
-TRAY_CMD_EXIT = 2
 
 ERROR_CLASS_ALREADY_EXISTS = 1410
 
@@ -348,7 +354,8 @@ class IconManager:
     """把窗口图标、任务栏图标和托盘图标绑定到系统主题。"""
 
     def __init__(self, hwnd, assets, dark=False, interval=2.0,
-                 tray=True, on_theme=None, tray_on_activate=None):
+                 tray=True, on_theme=None, tray_on_activate=None,
+                 tray_on_quit=None):
         self.hwnd = int(hwnd or 0)
         self.assets = assets
         self.interval = max(0.5, float(interval))
@@ -356,6 +363,7 @@ class IconManager:
         self._tray_enabled = bool(tray) and _IS_WINDOWS
         self._on_theme = on_theme
         self._tray_on_activate = tray_on_activate
+        self._tray_on_quit = tray_on_quit
         self._tray = None
         self._icons = {}
         self._stop = threading.Event()
@@ -369,7 +377,8 @@ class IconManager:
             path = icon_path(self.assets, self._dark)
             if path:
                 self._tray = TrayIcon(self.hwnd, path, TRAY_TOOLTIP,
-                                      on_activate=self._tray_on_activate)
+                                      on_activate=self._tray_on_activate,
+                                      on_quit=self._tray_on_quit)
                 self._tray.start()
         self._thread = threading.Thread(
             target=self._watch, name="wb-native-icons", daemon=True)
@@ -427,9 +436,10 @@ class TrayIcon:
     """
 
     def __init__(self, main_hwnd, icon_path_value, tooltip=TRAY_TOOLTIP,
-                 on_activate=None):
+                 on_activate=None, on_quit=None):
         self._main_hwnd = int(main_hwnd or 0)
         self._on_activate = on_activate
+        self._on_quit = on_quit
         self._icon_path = icon_path_value
         self._tooltip = (tooltip or TRAY_TOOLTIP)[:127]
         self._hwnd = None
@@ -524,7 +534,7 @@ class TrayIcon:
             return False
 
         hwnd = _user32.CreateWindowExW(
-            0, self._class_name, "WorkBuddyTray", 0,
+            0, self._class_name, "WorkBuddyTray", WS_POPUP,
             0, 0, 0, 0, None, None, wc.hInstance, None)
         if not hwnd:
             return False
@@ -535,7 +545,7 @@ class TrayIcon:
         try:
             if msg == WM_TRAY:
                 event = int(lparam) & 0xFFFF
-                if event in (WM_LBUTTONUP, WM_LBUTTONDBLCLK):
+                if event in (WM_LBUTTONDOWN, WM_LBUTTONUP, WM_LBUTTONDBLCLK):
                     self._activate()
                     return 0
                 if event == WM_RBUTTONUP:
@@ -548,7 +558,7 @@ class TrayIcon:
                 command = int(wparam) & 0xFFFF
                 if command == TRAY_CMD_SHOW:
                     self._activate()
-                elif command == TRAY_CMD_EXIT:
+                elif command == TRAY_CMD_QUIT:
                     self._exit()
                 return 0
             elif msg == WM_CLOSE:
@@ -575,7 +585,7 @@ class TrayIcon:
             _user32.AppendMenuW(menu, MF_STRING, TRAY_CMD_SHOW,
                                 "打开控制台")
             _user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
-            _user32.AppendMenuW(menu, MF_STRING, TRAY_CMD_EXIT, "退出")
+            _user32.AppendMenuW(menu, MF_STRING, TRAY_CMD_QUIT, "退出")
 
             point = wintypes.POINT()
             _user32.GetCursorPos(ctypes.byref(point))
@@ -588,12 +598,14 @@ class TrayIcon:
             _user32.PostMessageW(self._hwnd, WM_NULL, 0, 0)
             if command == TRAY_CMD_SHOW:
                 self._activate()
-            elif command == TRAY_CMD_EXIT:
+            elif command == TRAY_CMD_QUIT:
                 self._exit()
         finally:
             _user32.DestroyMenu(menu)
 
     def _activate(self):
+        # 托盘通知来自本模块自己的后台线程：on_activate 里只用线程安全的
+        # Win32 ShowWindow，不跨线程调用 pywebview 的 window.show()。
         if self._on_activate is not None:
             try:
                 self._on_activate()
@@ -607,6 +619,13 @@ class TrayIcon:
         _user32.SetForegroundWindow(hwnd)
 
     def _exit(self):
+        """退出整个控制台：主程序收到后放行 closing 事件并结束进程。"""
+        if self._on_quit is not None:
+            try:
+                self._on_quit()
+                return
+            except Exception:
+                pass
         hwnd = self._main_hwnd
         if _is_window(hwnd):
             _user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)

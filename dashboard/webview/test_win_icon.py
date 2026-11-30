@@ -15,6 +15,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DASHBOARD = os.path.dirname(HERE)
@@ -88,6 +89,40 @@ class LoadIconTest(unittest.TestCase):
         self.assertFalse(icons.apply(None))
         icons.close()
         icons.close()                   # 重复释放不应抛异常
+
+
+@unittest.skipUnless(os.name == "nt", "仅 Windows 可测")
+class TrayRestoreTest(unittest.TestCase):
+    """托盘点击必须能把隐藏的控制台窗口恢复出来。"""
+
+    def test_left_click_dispatches_to_on_activate(self):
+        calls = []
+        tray = win_icon.TrayIcon(0, None,
+                                 on_activate=lambda: calls.append("activate"))
+        # WM_TRAY + 左键：_wnd_proc 必须调用 on_activate（绑定在托盘线程，
+        # 由它调用线程安全的 ShowWindow 恢复窗口）。
+        tray._wnd_proc(1, win_icon.WM_TRAY, 1, win_icon.WM_LBUTTONUP)
+        self.assertEqual(calls, ["activate"])
+
+    def test_double_click_dispatches_to_on_activate(self):
+        calls = []
+        tray = win_icon.TrayIcon(0, None,
+                                 on_activate=lambda: calls.append("activate"))
+        tray._wnd_proc(1, win_icon.WM_TRAY, 1, win_icon.WM_LBUTTONDBLCLK)
+        self.assertEqual(calls, ["activate"])
+
+    def test_right_click_does_not_activate(self):
+        calls = []
+        tray = win_icon.TrayIcon(0, None,
+                                 on_activate=lambda: calls.append("activate"))
+        # 右键走菜单，不能当作恢复窗口；用 patch 避免真的创建弹出菜单。
+        with mock.patch.object(tray, "_show_menu") as show_menu:
+            tray._wnd_proc(1, win_icon.WM_TRAY, 1, win_icon.WM_RBUTTONUP)
+        self.assertEqual(calls, [])
+        show_menu.assert_called_once_with()
+
+    def test_quit_command_is_distinct_from_show(self):
+        self.assertNotEqual(win_icon.TRAY_CMD_SHOW, win_icon.TRAY_CMD_QUIT)
 
 
 class ManagerLifecycleTest(unittest.TestCase):
