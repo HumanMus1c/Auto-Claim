@@ -124,6 +124,36 @@ class TrayRestoreTest(unittest.TestCase):
     def test_quit_command_is_distinct_from_show(self):
         self.assertNotEqual(win_icon.TRAY_CMD_SHOW, win_icon.TRAY_CMD_QUIT)
 
+    def test_popup_menu_owner_matches_foreground_and_is_visible(self):
+        """右键菜单的 owner 必须与置前窗口一致且可见。
+
+        否则点菜单外区域时 Windows 无法把焦点还给 owner，菜单不会自动收起。
+        主窗口隐藏时用屏幕外的 1x1 托盘消息窗口作为可见 owner。
+        """
+        calls = []
+        tray = win_icon.TrayIcon(0, None)
+        tray._hwnd = 4242
+
+        fake = mock.Mock()
+        fake.CreatePopupMenu.return_value = 1
+        fake.IsWindowVisible.return_value = True   # 主窗口隐藏
+        fake.GetCursorPos.return_value = True
+        fake.TrackPopupMenu.return_value = 0
+        with mock.patch.object(win_icon, "_user32", fake), \
+                mock.patch.object(win_icon, "_is_window", return_value=False):
+            tray._show_menu()
+
+        foreground = fake.SetForegroundWindow.call_args.args[0]
+        popup_owner = fake.TrackPopupMenu.call_args.args[5]
+        null_target = fake.PostMessageW.call_args.args[0]
+        self.assertEqual(foreground, 4242)
+        self.assertEqual(popup_owner, foreground)
+        self.assertEqual(null_target, foreground)
+        # 隐藏的主窗口场景下，托盘消息窗口先显示为可见 owner，结束后隐藏
+        shown = [c.args[1] for c in fake.ShowWindow.call_args_list]
+        self.assertIn(win_icon.SW_SHOW, shown)
+        self.assertIn(win_icon.SW_HIDE, shown)
+
 
 class ManagerLifecycleTest(unittest.TestCase):
 

@@ -54,6 +54,8 @@ SM_CXSMICON = 49
 SM_CYSMICON = 50
 
 SW_RESTORE = 9
+SW_HIDE = 0
+SW_SHOW = 5
 
 SMTO_ABORTIFHUNG = 0x0002
 
@@ -177,8 +179,20 @@ if _IS_WINDOWS:
 
     _user32.IsWindow.argtypes = [wintypes.HWND]
     _user32.IsWindow.restype = wintypes.BOOL
+    _user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    _user32.IsWindowVisible.restype = wintypes.BOOL
+    # TrackPopupMenu 要求 owner 已可见：必须用同步 ShowWindow 确保在下一条
+    # SetForegroundWindow/TrackPopupMenu 之前窗口真的已可见（Async 会排队，
+    # 立刻检查 IsWindowVisible 仍是 False）。
+    _user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    _user32.ShowWindow.restype = wintypes.BOOL
     _user32.ShowWindowAsync.argtypes = [wintypes.HWND, ctypes.c_int]
     _user32.ShowWindowAsync.restype = wintypes.BOOL
+    _user32.MoveWindow.argtypes = [
+        wintypes.HWND, ctypes.c_int, ctypes.c_int,
+        ctypes.c_int, ctypes.c_int, wintypes.BOOL
+    ]
+    _user32.MoveWindow.restype = wintypes.BOOL
     _user32.SetForegroundWindow.argtypes = [wintypes.HWND]
     _user32.SetForegroundWindow.restype = wintypes.BOOL
     _user32.PostMessageW.argtypes = [
@@ -589,13 +603,28 @@ class TrayIcon:
 
             point = wintypes.POINT()
             _user32.GetCursorPos(ctypes.byref(point))
-            owner = self._main_hwnd if _is_window(self._main_hwnd) else self._hwnd
+            # 弹出菜单的 owner 必须与 SetForegroundWindow、结束后的 WM_NULL
+            # 目标是同一个窗口，而且该窗口必须「可见」：否则 Windows 无法在
+            # 用户点击菜单外区域时把焦点还给 owner，菜单就不会自动收起。
+            # 控制台窗口可见时直接用它；托盘态主窗口隐藏时，把托盘消息窗口
+            # 显示成屏幕外的 1x1 窗口（用户看不到，但 Windows 认可其可见）。
+            if (_is_window(self._main_hwnd)
+                    and _user32.IsWindowVisible(self._main_hwnd)):
+                owner = self._main_hwnd
+                restore_hidden = False
+            else:
+                owner = self._hwnd
+                _user32.MoveWindow(owner, -100, -100, 1, 1, False)
+                _user32.ShowWindow(owner, SW_SHOW)
+                restore_hidden = True
             _user32.SetForegroundWindow(owner)
             command = _user32.TrackPopupMenu(
                 menu,
                 TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
-                point.x, point.y, 0, self._hwnd, None)
-            _user32.PostMessageW(self._hwnd, WM_NULL, 0, 0)
+                point.x, point.y, 0, owner, None)
+            _user32.PostMessageW(owner, WM_NULL, 0, 0)
+            if restore_hidden:
+                _user32.ShowWindow(owner, SW_HIDE)
             if command == TRAY_CMD_SHOW:
                 self._activate()
             elif command == TRAY_CMD_QUIT:
