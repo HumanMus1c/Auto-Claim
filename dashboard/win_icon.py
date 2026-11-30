@@ -684,28 +684,24 @@ class TrayIcon:
 
             point = wintypes.POINT()
             _user32.GetCursorPos(ctypes.byref(point))
-            # 弹出菜单的 owner 必须与 SetForegroundWindow、结束后的 WM_NULL
-            # 目标是同一个窗口，而且该窗口必须「可见」：否则 Windows 无法在
-            # 用户点击菜单外区域时把焦点还给 owner，菜单就不会自动收起。
-            # 控制台窗口可见时直接用它；托盘态主窗口隐藏时，把托盘消息窗口
-            # 显示成屏幕外的 1x1 窗口（用户看不到，但 Windows 认可其可见）。
-            if (_is_window(self._main_hwnd)
-                    and _user32.IsWindowVisible(self._main_hwnd)):
-                owner = self._main_hwnd
-                restore_hidden = False
-            else:
-                owner = self._hwnd
-                _user32.MoveWindow(owner, -100, -100, 1, 1, False)
-                _user32.ShowWindow(owner, SW_SHOW)
-                restore_hidden = True
+            # 菜单 owner 始终是托盘消息窗口，与控制台窗口是否可见无关。
+            # 它属于当前托盘线程，TrackPopupMenu 的模态消息循环才能正常跑；
+            # 用其他线程的控制台窗口作 owner 会在窗口可见时静默弹不出菜单。
+            # 同时把它显示成屏幕外的 1x1 窗口：Windows 只认「可见」owner，
+            # 点击菜单外区域才会把焦点还给它并自动收起菜单；1x1 在屏幕外，
+            # 用户完全看不到，菜单结束后立刻藏回去。
+            owner = self._hwnd
+            if not _is_window(owner):
+                return
+            _user32.MoveWindow(owner, -100, -100, 1, 1, False)
+            _user32.ShowWindow(owner, SW_SHOW)
             _user32.SetForegroundWindow(owner)
             command = _user32.TrackPopupMenu(
                 menu,
                 TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
                 point.x, point.y, 0, owner, None)
             _user32.PostMessageW(owner, WM_NULL, 0, 0)
-            if restore_hidden:
-                _user32.ShowWindow(owner, SW_HIDE)
+            _user32.ShowWindow(owner, SW_HIDE)
             if command == TRAY_CMD_SHOW:
                 self._activate()
             elif command == TRAY_CMD_QUIT:
