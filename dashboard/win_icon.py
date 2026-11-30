@@ -70,6 +70,9 @@ NIF_TIP = 0x00000004
 # 托盘窗口必须能接收消息，否则 Shell_NotifyIcon 不会把鼠标点击转发给
 # 回调窗口（只有我们自己 PostMessage 的事件才会到达）。
 WS_POPUP = 0x80000000
+# 右键菜单期间这个窗口要短暂「可见」才能当菜单 owner，但不能出现在
+# 任务栏 / Alt+Tab：WS_EX_TOOLWINDOW 是标准做法。
+WS_EX_TOOLWINDOW = 0x00000080
 
 WM_LBUTTONDOWN = 0x0201
 WM_LBUTTONUP = 0x0202
@@ -627,7 +630,7 @@ class TrayIcon:
             return False
 
         hwnd = _user32.CreateWindowExW(
-            0, self._class_name, "WorkBuddyTray", WS_POPUP,
+            WS_EX_TOOLWINDOW, self._class_name, "WorkBuddyTray", WS_POPUP,
             0, 0, 0, 0, None, None, wc.hInstance, None)
         if not hwnd:
             return False

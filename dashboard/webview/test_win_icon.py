@@ -170,6 +170,21 @@ class TrayRestoreTest(unittest.TestCase):
             tray.start()
         sync.assert_called_once_with()
 
+    def test_tray_window_is_tool_window_not_taskbar_window(self):
+        """托盘消息窗口不能出现在任务栏 / Alt+Tab。
+
+        右键菜单期间它要短暂可见当 owner；没有 WS_EX_TOOLWINDOW 时
+        每次弹菜单都会在任务栏生成一个独立窗口。
+        """
+        tray = win_icon.TrayIcon(0, None)
+        fake = mock.Mock()
+        fake.CreateWindowExW.return_value = 1234
+        with mock.patch.object(win_icon, "_user32", fake):
+            self.assertTrue(tray._create_window())
+        ex_style = fake.CreateWindowExW.call_args.args[0]
+        self.assertTrue(ex_style & win_icon.WS_EX_TOOLWINDOW)
+        self.assertEqual(tray._hwnd, 1234)
+
     def test_popup_menu_owner_matches_foreground_and_is_visible(self):
         """右键菜单的 owner 必须与置前窗口一致且可见，且始终是托盘窗口。
 
