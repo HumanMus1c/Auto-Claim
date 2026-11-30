@@ -77,7 +77,7 @@ Trae 页自上而下：
 - **先就绪再显示**：窗口以 `hidden=True` 创建，等 pywebview 的 `_pywebviewready`（兜底 `loaded`，再兜底 5 秒定时器）触发后才 `show()`。实测 `webview.start()` 到页面 loaded 固定要 1.9~2.1 秒，与页面资源多少无关（只有骨架的空页面也一样），所以启动时那段空白是 WebView2 初始化，不是界面内容太重；懒加载数据也缩短不了它。隐藏窗口只是把「先出现空白窗口、再刷出内容」换成「页面画好后再出现」，首次可见时已经有完整的骨架和缓存数据。
 - **主题切换**：顶栏按钮点开三选项菜单——「跟随系统 / 浅色 / 深色」。默认跟随系统；手动选择会记在 `localStorage` 的 `wbTheme` 里，系统主题变化时不再覆盖手动选择。`prefers-color-scheme` 变化与 `win_icon` 的原生主题推送共同负责运行期同步。
 - **图标自动反色**：界面内的纯线条 SVG 取 `currentColor`，只需设置容器的 `color`；窗口、任务栏和托盘图标由 `dashboard/win_icon.py` 根据 `AppsUseLightTheme` 在 `icon_light.ico`（深色线条）与 `icon_dark.ico`（浅色线条）之间切换，后台每 2 秒轮询一次，系统主题一变就同步。exe 静态图标 `icon.ico` 用深底白线，因为资源管理器不会替文件图标自动反色。几何与三套 ICO 由 `assets/make_icon.py`（Pillow）生成。
-- **托盘后台运行**：关闭窗口只是隐藏到托盘（进程与图标继续存活），左键点图标恢复窗口，右键菜单「打开控制台 / 退出」；只有「退出」才真正结束进程。`win_icon.TrayIcon` 通过 `Shell_NotifyIcon` 创建，资源管理器重启后会在 `TaskbarCreated` 消息中自动重新注册。设 `WORKBUDDY_TRAY=0` 可临时关闭托盘（关窗即退出）。
+- **托盘后台运行**：关闭窗口只是隐藏到托盘（进程与图标继续存活），左键点图标恢复窗口，右键菜单「打开控制台 / 退出」；只有「退出」才真正结束进程。右键菜单跟随系统深/浅色自动切换（通过 `uxtheme` 的 `SetPreferredAppMode` / `FlushMenuThemes`，按 `win_theme` 探测结果强制深色或浅色）。`win_icon.TrayIcon` 通过 `Shell_NotifyIcon` 创建，资源管理器重启后会在 `TaskbarCreated` 消息中自动重新注册。设 `WORKBUDDY_TRAY=0` 可临时关闭托盘（关窗即退出）。
 - **标题栏**：`dashboard/win_title.py` 用 Win32 API 设置 Unicode 标题，绕开早期编码问题。
 
 ## 数据流

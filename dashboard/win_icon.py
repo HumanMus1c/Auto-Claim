@@ -264,6 +264,81 @@ if _IS_WINDOWS:
     _shell32.Shell_NotifyIconW.restype = wintypes.BOOL
 
 
+# ---------------------------------------------------------------- 菜单主题
+#
+# Win32 的 CreatePopupMenu 弹出菜单默认按旧式浅色绘制，不会自动跟随系统
+# 深/浅色。必须让进程声明应用模式（uxtheme 未导出序号 135
+# SetPreferredAppMode），菜单才会按深/浅色绘制；序号 136 FlushMenuThemes
+# 让菜单在主题切换后立即重绘。两者都是未公开 API，找不到就安全跳过。
+# 这里显式按 win_theme 探测到的系统主题强制深色/浅色，而不是依赖应用清单
+# 或 ShouldAppsUseDarkMode（后者在某些进程里恒为 False，不可靠）。
+
+_APPMODE_FORCEDARK = 2
+_APPMODE_FORCELIGHT = 3
+_theme_funcs = None       # (set_preferred_app_mode, flush_menu_themes) 或 None
+
+
+def _theme_api():
+    """惰性解析未导出 API；结果进程内只解析一次。"""
+    global _theme_funcs
+    if _theme_funcs is not None:
+        return _theme_funcs
+    funcs = (None, None)
+    if _IS_WINDOWS:
+        try:
+            uxtheme = ctypes.WinDLL("uxtheme", use_last_error=True)
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.GetProcAddress.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+            kernel32.GetProcAddress.restype = ctypes.c_void_p
+
+            def by_ordinal(ordinal, argtypes, restype):
+                addr = kernel32.GetProcAddress(uxtheme._handle,
+                                               ctypes.c_char_p(ordinal))
+                if not addr:
+                    return None
+                return ctypes.WINFUNCTYPE(restype, *argtypes)(addr)
+
+            set_mode = by_ordinal(135, (ctypes.c_int,), ctypes.c_int)
+            flush = by_ordinal(136, (), None)
+            funcs = (set_mode, flush)
+        except Exception:
+            funcs = (None, None)
+    _theme_funcs = funcs
+    return _theme_funcs
+
+
+def apply_menu_theme(dark):
+    """按系统主题强制菜单深/浅色并刷新；失败静默忽略。"""
+    set_mode, flush = _theme_api()
+    if set_mode is None:
+        return False
+    try:
+        set_mode(_APPMODE_FORCEDARK if dark else _APPMODE_FORCELIGHT)
+        if flush is not None:
+            flush()
+        return True
+    except Exception:
+        return False
+
+
+def sync_menu_theme():
+    """读取当前系统主题并同步菜单；读不到时按浅色保持可用。"""
+    dark = current_dark()
+    return apply_menu_theme(bool(dark))
+
+
+def flush_menu_themes():
+    """仅强制菜单重绘；找不到 API 时静默忽略。"""
+    _set, flush = _theme_api()
+    if flush is None:
+        return False
+    try:
+        flush()
+        return True
+    except Exception:
+        return False
+
+
 # ---------------------------------------------------------------- 图标选择
 
 
@@ -418,6 +493,8 @@ class IconManager:
                 continue
             self._dark = dark
             self._apply(dark)
+            # 系统主题变了：按新主题强制重绘弹出菜单。
+            apply_menu_theme(dark)
             if self._tray is not None:
                 path = icon_path(self.assets, dark)
                 if path:
@@ -472,6 +549,8 @@ class TrayIcon:
     def start(self):
         if not _IS_WINDOWS:
             return False
+        # 进程级声明：让系统右键菜单跟随系统深/浅色（找不到 API 会静默跳过）。
+        sync_menu_theme()
         self._thread = threading.Thread(
             target=self._run, name="wb-tray-icon", daemon=True)
         self._thread.start()
@@ -592,6 +671,8 @@ class TrayIcon:
     # ---------- 菜单与动作 ----------
 
     def _show_menu(self):
+        # 系统主题可能在菜单创建后才变化，显示前按当前主题强制一次。
+        sync_menu_theme()
         menu = _user32.CreatePopupMenu()
         if not menu:
             return

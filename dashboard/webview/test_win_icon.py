@@ -124,6 +124,52 @@ class TrayRestoreTest(unittest.TestCase):
     def test_quit_command_is_distinct_from_show(self):
         self.assertNotEqual(win_icon.TRAY_CMD_SHOW, win_icon.TRAY_CMD_QUIT)
 
+    def test_theme_apis_are_best_effort(self):
+        """未导出 API 缺失时不能抛异常，托盘仍要照常工作。"""
+        with mock.patch.object(win_icon, "_theme_api",
+                               return_value=(None, None)):
+            self.assertFalse(win_icon.apply_menu_theme(True))
+            self.assertFalse(win_icon.flush_menu_themes())
+
+        boom = mock.Mock(side_effect=OSError("no api"))
+        with mock.patch.object(win_icon, "_theme_api",
+                               return_value=(boom, boom)):
+            self.assertFalse(win_icon.apply_menu_theme(True))
+            self.assertFalse(win_icon.flush_menu_themes())
+
+    def test_menu_theme_uses_system_dark_light(self):
+        set_mode = mock.Mock()
+        flush = mock.Mock()
+        with mock.patch.object(win_icon, "_theme_api",
+                               return_value=(set_mode, flush)):
+            win_icon.apply_menu_theme(True)
+            self.assertEqual(set_mode.call_args.args[0],
+                             win_icon._APPMODE_FORCEDARK)
+            win_icon.apply_menu_theme(False)
+            self.assertEqual(set_mode.call_args.args[0],
+                             win_icon._APPMODE_FORCELIGHT)
+        self.assertEqual(flush.call_count, 2)
+
+    def test_menu_theme_is_synced_before_popup(self):
+        tray = win_icon.TrayIcon(0, None)
+        tray._hwnd = 4242
+        fake = mock.Mock()
+        fake.CreatePopupMenu.return_value = 1
+        fake.GetCursorPos.return_value = True
+        fake.TrackPopupMenu.return_value = 0
+        with mock.patch.object(win_icon, "_user32", fake), \
+                mock.patch.object(win_icon, "_is_window", return_value=False), \
+                mock.patch.object(win_icon, "sync_menu_theme") as sync:
+            tray._show_menu()
+        sync.assert_called_once_with()
+
+    def test_tray_start_enables_menu_themes(self):
+        with mock.patch.object(win_icon, "sync_menu_theme") as sync, \
+                mock.patch.object(win_icon.TrayIcon, "_run"):
+            tray = win_icon.TrayIcon(0, None)
+            tray.start()
+        sync.assert_called_once_with()
+
     def test_popup_menu_owner_matches_foreground_and_is_visible(self):
         """右键菜单的 owner 必须与置前窗口一致且可见。
 
