@@ -2862,6 +2862,28 @@ def run_auto(headers, endpoint):
     if ccode in (401, 403):
         return 1, _auth_failure(ccode)
 
+    # 2xx + 空回执不能直接当成「今日已签」：网关/代理截断同样会给出空 body，
+    # 旧实现据此报「已签」，等于把没到账的一天记成已领。回读一次状态再下结论，
+    # 读不出来就如实说「无法确认」，别猜。
+    if cbody is None and 200 <= ccode < 300:
+        scode2, sbody2 = post(endpoint + "/v2/billing/meter/checkin-activity-status",
+                              headers, retry=True)
+        fresh_ok = isinstance(sbody2, dict) and _api_success(scode2, sbody2)
+        checked = dig(sbody2, "today_checked_in") if fresh_ok else None
+        if checked in (True, 1):
+            return 0, _already_report(sbody2, via="今日已签过（服务端判定已领取）")
+        if checked in (False, 0):
+            detail = "领取接口只返回空回执，状态回读仍显示今日未签"
+        elif fresh_ok:
+            detail = "领取接口只返回空回执，状态回读没有给出可用的签到状态"
+        else:
+            detail = "领取接口只返回空回执，状态回读也失败"
+        return 1, {
+            "result": "UNKNOWN",
+            "report": "%s，无法确认是否领取成功；下次轮询会重新核对" % detail,
+            "http": ccode,
+        }
+
     if _is_already_checked_in(ccode, cbody):
         scode2, sbody2 = post(endpoint + "/v2/billing/meter/checkin-activity-status", headers, retry=True)
         fresh = sbody2 if isinstance(sbody2, dict) and _api_success(scode2, sbody2) else status

@@ -253,7 +253,6 @@ class AuthTests(unittest.TestCase):
             ((200, {"code": 123, "data": {"credit": 25}}), False),
             ((500, {"code": 0, "data": {"credit": 25}}), False),
             ((500, None), False),
-            ((200, None), True),
             ((200, {"code": 10001, "msg": "今日已签到"}), True),
             ((400, {"code": 10001, "msg": "今天已签到，请勿重复签到"}), True),
             ((400, {"code": 10001}), False),
@@ -274,6 +273,34 @@ class AuthTests(unittest.TestCase):
                     self.assertEqual(out["result"], "ALREADY")
                 else:
                     self.assertNotIn("credit", out)
+
+    # 2xx + 空回执单独测：它既可能是「今天已经领过」，也可能是网关把响应截断了，
+    # 不能凭状态码直接当成功，必须以状态回读为准。
+    UNSIGNED = 200, {"code": 0, "data": {"active": True, "today_checked_in": False}}
+    SIGNED = 200, {"code": 0, "data": {"active": True, "today_checked_in": True,
+                                      "today_credit": 100, "streak_days": 39,
+                                      "total_credits": 3900}}
+
+    def test_empty_claim_receipt_confirmed_by_status_is_already(self):
+        replies = [self.UNSIGNED, (200, None), self.SIGNED]
+        with patch.object(signin, "post", side_effect=replies) as post:
+            code, out = signin.run_auto({}, "https://test.invalid")
+        self.assertEqual((code, out["result"]), (0, "ALREADY"))
+        self.assertEqual(post.call_count, 3)          # 状态 → 领取 → 回读确认
+
+    def test_empty_claim_receipt_contradicted_by_status_is_unknown(self):
+        replies = [self.UNSIGNED, (200, None), self.UNSIGNED]
+        with patch.object(signin, "post", side_effect=replies):
+            code, out = signin.run_auto({}, "https://test.invalid")
+        self.assertEqual((code, out["result"]), (1, "UNKNOWN"))
+        self.assertIn("仍显示今日未签", out["report"])
+
+    def test_empty_claim_receipt_with_unreadable_status_is_unknown(self):
+        replies = [self.UNSIGNED, (200, None), (500, {"code": 500, "msg": "boom"})]
+        with patch.object(signin, "post", side_effect=replies):
+            code, out = signin.run_auto({}, "https://test.invalid")
+        self.assertEqual((code, out["result"]), (1, "UNKNOWN"))
+        self.assertIn("状态回读也失败", out["report"])
 
     def test_enterprise_rejection_is_logged_by_the_polling_command(self):
         status = 200, {"code": 0, "data": {"active": True, "today_checked_in": False}}
