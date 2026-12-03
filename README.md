@@ -6,6 +6,8 @@
 
 自带 Windows 本地图形控制台 —— 看状态、跑命令、装计划任务，不用再开终端。
 
+[项目官网 · 安装指南](https://88lin.github.io/workbuddy-auto-signin/)
+
 [![License: MIT](https://img.shields.io/badge/License-MIT-8B5CF6?style=flat&logo=opensourceinitiative&logoColor=white)](LICENSE)
 [![GUI: Windows](https://img.shields.io/badge/GUI-Windows-0078D4?style=flat&logo=windows&logoColor=white)]()
 [![CLI: Win / macOS / Linux](https://img.shields.io/badge/CLI-Win%20%7C%20macOS%20%7C%20Linux-F43F5E?style=flat&logo=linux&logoColor=white)]()
@@ -632,6 +634,22 @@ python dashboard/webview/build_exe.py
 | 调试原始返回 | `python signin.py status` 或 `python signin.py all` |
 
 更多排错细节见 [gui-dashboard-troubleshooting.md](docs/gui-dashboard-troubleshooting.md)。
+
+---
+
+## 🔄 上游 v1.8.6 同步进来的能力
+
+以下能力随上游 [`88lin/workbuddy-auto-signin`](https://github.com/88lin/workbuddy-auto-signin) v1.8.6 一并合入，脚本侧已可直接使用；控制台界面尚未为它们做专门入口。
+
+| | 能力 | 用法 |
+|:---:|---|---|
+| 👥 | **WorkBuddy 多账号** | `signin.py bind <名字>` 绑定当前登录账号，`accounts` 查看，`use` 切换，`unbind` 解绑；绑定多个后 `auto` / `silent` 会按账号依次轮转，单个账号失败不影响其余 |
+| 🪟 | **Windows WorkBuddy AI 版** | 自动识别 AI 版客户端，与国内版凭据互不回退 |
+| 🌍 | **Qoder 国际版** | `install-qoder-windows.ps1 -International`，每日 100 Credits；凭据与 CN 版分开读取 |
+| 🧹 | **一键卸载脚本** | `uninstall-windows.ps1`、`uninstall-qoder-windows.ps1` |
+| 📮 | **Server 酱通知** | 可选，开启后每天把签到结果推到微信 |
+| 🚀 | **5.12.1 启动器适配** | 自动定位 `versions/<ver>/WorkBuddy-app.exe`，不再指向拉起壳 |
+| 🌐 | **项目官网** | <https://88lin.github.io/workbuddy-auto-signin/> |
 
 ---
 

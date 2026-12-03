@@ -25,6 +25,8 @@ debug.log
 
 # Qoder CN 每日 Credits 领取日志
 qoder_signin.log
+# 多账号凭据快照：本机登录凭据副本，绝不能提交
+accounts/
 
 # Trae 多账号签到日志（包含账号 ID / 状态，不含 Token 原文）
 trae_signin.log
