@@ -2679,8 +2679,15 @@ def _service_failure(kind, code, stdout=""):
         tail = _last_log_payload(kind)
         # 只认刚写入的日志：可能是上一次失败的残留，拿它当这次的原因会误导。
         fresh = _log_age(kind) < 600
+        # 什么时候可以直接采信这条日志：
+        #   - 它自己标了 needs_attention（这一轮确实有事没做成），或
+        #   - 它就是一条失败结论（AUTH_ERROR 之类，有些脚本仍以 0 退出）。
+        # 退出码非零、日志却是一条干净的成功记录时才不采信：那更可能是
+        # 「写完成功日志后进程崩了」，套用成功文案会误导。
         usable = bool(tail) and fresh and (
-            code == 0 or str(tail.get("result") or "") in FAIL_RESULTS)
+            code == 0
+            or bool(tail.get("needs_attention"))
+            or str(tail.get("result") or "") in FAIL_RESULTS)
         payload = tail if usable else {}
     result = str(payload.get("result") or "")
     failed = code != 0 or result in FAIL_RESULTS
@@ -2690,7 +2697,12 @@ def _service_failure(kind, code, stdout=""):
               or payload.get("message") or "")
     if not report:
         report = "计划任务退出码 %s，日志里没有可读结论" % code
-    return {"result": result or "ERROR", "report": str(report), "exit": code}
+    failure = {"result": result or "ERROR", "report": str(report), "exit": code}
+    # 签到本身已经成功、只是成长中心之类的附加任务报错：这是降级，不是签到失败。
+    # 不这样标出来，一次 403 就会被当成登录态失效，每天白重导一次凭据。
+    if code != 0 and result in ("CLAIMED", "ALREADY"):
+        failure["degraded"] = True
+    return failure
 
 
 def _reimport_local(kind):
@@ -2893,6 +2905,14 @@ def _handle_service_failure(kind, action, code, stdout, elapsed):
     failure = _service_failure(kind, code, stdout)
     if failure is None:
         return code
+
+    if failure.get("degraded"):
+        # 签到已经成功，只是成长中心之类的附加任务没做成。这类失败和凭据无关：
+        # 重导登录态、重试、弹窗都只会制造噪声（一次 403 每天白重导一次凭据，
+        # 任务计划程序里还会把当天记成失败）。留一行日志就够了。
+        _append_log("[%s] 签到已成功，附加任务未完成：%s"
+                    % (kind, failure["report"]))
+        return 0
 
     record = {"kind": kind,
               "task": SERVICE_TASK_NAME.get(kind, ""),

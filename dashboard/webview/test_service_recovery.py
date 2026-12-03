@@ -71,6 +71,19 @@ class FailureDetectionTest(unittest.TestCase):
         self.assertIn("退出码 1", got["report"])
         self.assertNotIn("成功领取", got["report"])
 
+    def test_growth_failure_keeps_its_own_report(self):
+        """签到成功、成长中心 403：日志自己的 needs_attention 就是结论，不能丢成「无结论」。"""
+        tail = {"result": "ALREADY",
+                "report": "今日已签过（今日 +100，连续 39 天）；服务端拒绝此操作（HTTP 403）",
+                "needs_attention": True,
+                "growth_result": "FORBIDDEN"}
+        with mock.patch.object(app, "_last_log_payload", return_value=tail), \
+             mock.patch.object(app, "_log_age", return_value=5):
+            got = app._service_failure("workbuddy", 1, "")
+        self.assertIn("HTTP 403", got["report"])
+        self.assertNotIn("没有可读结论", got["report"])
+        self.assertTrue(got["degraded"])
+
     def test_stale_failure_tail_is_ignored(self):
         """六小时前那次失败的日志，不能当成这一次的原因。"""
         tail = {"result": "AUTH_ERROR", "report": "上一次的旧报错"}
@@ -192,6 +205,26 @@ class HandleFailureTest(unittest.TestCase):
                 json.dumps({"result": "ERROR", "report": "失败"}), 5.0)
         self.assertEqual(order[:2], ["write", "surface"])
         self.assertEqual(order[-1], "write")
+
+    def test_growth_only_failure_is_not_treated_as_credential_problem(self):
+        """签到已成功、成长中心报错：不重导凭据、不重试、不弹窗，退出码归零。"""
+        degraded = {"result": "ALREADY", "exit": 1, "degraded": True,
+                    "report": "今日已签过；服务端拒绝此操作（HTTP 403）"}
+        logs = []
+        with mock.patch.object(app, "_service_failure", return_value=degraded), \
+             mock.patch.object(app, "_reimport_local") as reimport, \
+             mock.patch.object(app, "_retry_service_action") as retry, \
+             mock.patch.object(app, "_surface_console") as surface, \
+             mock.patch.object(app, "_write_service_alert") as alert, \
+             mock.patch.object(app, "_append_log", side_effect=logs.append):
+            code = app._handle_service_failure("workbuddy", "silent", 1, "", 5.0)
+        self.assertEqual(code, 0)
+        reimport.assert_not_called()
+        retry.assert_not_called()
+        surface.assert_not_called()
+        alert.assert_not_called()
+        self.assertTrue(logs)
+        self.assertIn("HTTP 403", logs[0])
 
 
 if __name__ == "__main__":
