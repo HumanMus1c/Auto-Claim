@@ -381,21 +381,71 @@ class AuthTests(unittest.TestCase):
         self.assertEqual(signin._mac_runtime(str(bundle)), str(bundle / "Contents" / "MacOS" / "WorkBuddy Custom"))
 
     def test_platform_runtime_discovery(self):
-        for platform in ("win32", "darwin", "linux"):
+        for platform in ("win32", "darwin"):
             with self.subTest(platform=platform), patch.dict(os.environ, {"WORKBUDDY_EXE": ""}), \
                     patch.object(sys, "platform", platform), patch("os.path.isfile", return_value=True), \
                     patch("os.access", return_value=True), patch.object(signin, "_mac_runtime", return_value="/Applications/WorkBuddy.app/Contents/MacOS/WorkBuddy"):
-                if platform == "linux":
-                    with self.assertRaises(signin.AuthError):
-                        signin.find_workbuddy_runtime()
-                else:
-                    self.assertIn("WorkBuddy", signin.find_workbuddy_runtime())
+                self.assertIn("WorkBuddy", signin.find_workbuddy_runtime())
+
+    def test_linux_deb_runtime_discovery(self):
+        runtime = "/opt/WorkBuddy/workbuddy"
+        with patch.dict(os.environ, {"WORKBUDDY_EXE": ""}), patch.object(sys, "platform", "linux"), \
+                patch.object(os, "name", "posix"), patch("os.path.isfile", side_effect=lambda path: path == runtime), \
+                patch("os.access", return_value=True) as access:
+            self.assertEqual(signin.find_workbuddy_runtime(), os.path.abspath(runtime))
+            access.assert_called_once_with(runtime, os.X_OK)
+            with self.assertRaises(signin.AuthError) as caught:
+                signin.find_workbuddy_runtime(signin.EDITION_AI)
+            self.assertEqual(caught.exception.reason, "RUNTIME_NOT_FOUND")
+            access.return_value = False
+            with self.assertRaises(signin.AuthError) as caught:
+                signin.find_workbuddy_runtime()
+            self.assertEqual(caught.exception.reason, "RUNTIME_NOT_FOUND")
 
     def test_linux_cli_auth_path(self):
         with patch.dict(os.environ, {"WORKBUDDY_AUTH_FILE": "", "XDG_DATA_HOME": self.temp.name}):
             expected = os.path.join(self.temp.name, signin.CLI_AUTH_BASENAME)
             with patch("os.path.exists", side_effect=lambda path: path == expected):
                 self.assertEqual(signin.find_auth_file()[0], expected)
+
+    def test_linux_desktop_auth_path(self):
+        home = Path(self.temp.name)
+        for xdg_data_home, data_dir in (("", home / ".local" / "share"),
+                                        (str(home / "xdg-data"), home / "xdg-data")):
+            desktop = data_dir / signin.AUTH_BASENAME
+            cli = data_dir / signin.CLI_AUTH_BASENAME
+            desktop.parent.mkdir(parents=True)
+            desktop.touch()
+            with self.subTest(xdg_data_home=xdg_data_home), patch.object(sys, "platform", "linux"), \
+                    patch.dict(os.environ, {"XDG_DATA_HOME": xdg_data_home}, clear=True), \
+                    patch("os.path.expanduser", return_value=str(home)):
+                self.assertEqual(signin.find_auth_file()[0], str(desktop))
+                cli.touch()
+                self.assertEqual(signin.find_auth_file()[0], str(cli))
+
+    def test_windows_cli_auth_path(self):
+        with patch.dict(os.environ, {"WORKBUDDY_AUTH_FILE": "", "LOCALAPPDATA": self.temp.name}):
+            expected = os.path.join(self.temp.name, signin.CLI_AUTH_BASENAME)
+            with patch("os.path.exists", side_effect=lambda path: path == expected):
+                self.assertEqual(signin.find_auth_file()[0], expected)
+
+    def test_migrated_workbuddy_auth_path_takes_priority_over_legacy(self):
+        home = Path(self.temp.name)
+        local = home / "AppData" / "Local"
+        migrated = home / ".workbuddy" / "auth" / "workbuddy-desktop.info"
+        legacy = local / signin.AUTH_BASENAME
+        migrated_ai = home / ".workbuddy" / "auth" / "workbuddy-desktop-ai.info"
+        legacy_ai = local / signin.AI_AUTH_BASENAME
+        env = {"WORKBUDDY_AUTH_FILE": "", "LOCALAPPDATA": str(local)}
+        with patch.dict(os.environ, env), patch("os.path.expanduser", return_value=str(home)):
+            both = {str(migrated), str(legacy)}
+            with patch("os.path.exists", side_effect=lambda path: path in both):
+                self.assertEqual(signin.find_auth_file()[0], str(migrated))
+            with patch("os.path.exists", side_effect=lambda path: path == str(legacy)):
+                self.assertEqual(signin.find_auth_file()[0], str(legacy))
+            both_ai = {str(migrated_ai), str(legacy_ai)}
+            with patch("os.path.exists", side_effect=lambda path: path in both_ai):
+                self.assertEqual(signin.find_auth_file()[0], str(migrated_ai))
 
 
 @unittest.skipUnless(NODE, "Node is needed only to test the embedded helper")
