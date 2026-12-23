@@ -293,6 +293,133 @@ function testViewDetailsIsNotSignedIn() {
     '活动结束时应说明没有可领取活动，而不是报签到成功');
 }
 
+/* WorkBuddy AI 版侧边栏：未安装 / 未检测 / 异常 / 忙碌 / 未登录 / 已签 / 未签 / 失败 */
+function testWbaiSidebarBaseStates() {
+  let h = boot();
+  h.context.wbaiSideState();
+  assert.strictEqual(h.el('wbaiSideHint').textContent, '正在检测…');
+  assert.strictEqual(h.el('wbaiDot').className, 'side-dot busy');
+  assert.strictEqual(h.el('wbaiDot')['data-state'], 'busy');
+
+  h.context.applyDesktopInfo({ 'workbuddy-ai': { installed: false, running: false } });
+  h.context.wbaiSideState();
+  assert.strictEqual(h.el('wbaiSideHint').textContent, '未安装');
+  assert.strictEqual(h.el('wbaiDot').className, 'side-dot off');
+  assert.strictEqual(h.el('wbaiDot')['data-state'], 'off');
+  assert.ok(h.el('wbaiDot')['aria-label'].includes('未检测到 WorkBuddy AI 版'));
+
+  h = boot();
+  h.context.applyDesktopInfo({ 'workbuddy-ai': { installed: true, running: false } });
+  vm.runInContext("WBAI_DATA = { ok: false, error: 'AI 版监控异常' }; wbaiSideState()", h.context);
+  assert.strictEqual(h.el('wbaiSideHint').textContent, '异常！请查看日志！');
+  assert.strictEqual(h.el('wbaiDot').className, 'side-dot exception');
+  assert.strictEqual(h.el('wbaiDot').title, 'AI 版监控异常');
+
+  vm.runInContext("WBAI_DATA = { ok: true, accounts: [], local: { found: true },"
+    + " today: '2026-12-22', history: {} }; WBAI_BUSY = true;"
+    + " WBAI_BUSY_LABEL = '正在签到'; wbaiSideState()", h.context);
+  assert.strictEqual(h.el('wbaiSideHint').textContent, '正在签到…');
+  assert.strictEqual(h.el('wbaiDot').className, 'side-dot busy');
+
+  vm.runInContext("WBAI_DATA = { ok: true, accounts: [], local: { found: false },"
+    + " today: '2026-12-22', history: {} }; WBAI_BUSY = false;"
+    + " WBAI_LAST_EVENT = null; wbaiSideState()", h.context);
+  assert.strictEqual(h.el('wbaiSideHint').textContent, '未登录');
+  assert.strictEqual(h.el('wbaiDot').className, 'side-dot warn');
+
+  vm.runInContext("WBAI_DATA.local.found = true; wbaiSideState()", h.context);
+  assert.strictEqual(h.el('wbaiSideHint').textContent, '今日尚未签到，点击一键签到。');
+  assert.strictEqual(h.el('wbaiDot').className, 'side-dot warn');
+
+  vm.runInContext("WBAI_DATA.history = { events: [{ date: '2026-12-22', credit: 100 }] };"
+    + " wbaiSideState()", h.context);
+  assert.strictEqual(h.el('wbaiSideHint').textContent, '今天已签到，成功领取100积分！');
+  assert.strictEqual(h.el('wbaiDot').className, 'side-dot ok');
+
+  vm.runInContext("WBAI_DATA.history = { events: [] };"
+    + " WBAI_LAST_EVENT = { kind: 'err', title: '网络超时', at: Date.now() };"
+    + " wbaiSideState()", h.context);
+  assert.strictEqual(h.el('wbaiSideHint').textContent, '签到失败，查看日志原因。');
+  assert.strictEqual(h.el('wbaiDot').className, 'side-dot err');
+}
+
+/* WorkBuddy AI 版多账号：全部已签 / 部分已签 / 全未签 / 全部凭据异常 / 部分凭据异常 */
+function testWbaiMultiAccountSidebarStates() {
+  const h = boot();
+  h.context.applyDesktopInfo({ 'workbuddy-ai': { installed: true, running: false } });
+  const render = (data) => {
+    vm.runInContext('WBAI_DATA = ' + JSON.stringify(data)
+      + '; WBAI_BUSY = false; WBAI_BUSY_LABEL = ""; WBAI_LAST_EVENT = null;'
+      + ' wbaiSideState()', h.context);
+    return {
+      hint: h.el('wbaiSideHint').textContent,
+      cls: h.el('wbaiDot').className,
+      title: h.el('wbaiDot').title,
+    };
+  };
+
+  let got = render({
+    ok: true, today: '2026-12-22', local: { found: false },
+    accounts: [
+      { name: 'main', days: [{ date: '2026-12-22' }], last_result: 'OK' },
+      { name: 'alt', days: [{ date: '2026-12-22' }], last_result: 'OK' },
+    ],
+    history: { events: [{ date: '2026-12-22', credit: 100 },
+      { date: '2026-12-22', credit: 50 }] },
+  });
+  assert.strictEqual(got.hint, '今天已签到，成功领取150积分！');
+  assert.strictEqual(got.cls, 'side-dot ok');
+  assert.strictEqual(got.title, '今日已签 2/2');
+
+  got = render({
+    ok: true, today: '2026-12-22', local: { found: false },
+    accounts: [
+      { name: 'main', days: [{ date: '2026-12-22' }], last_result: 'OK' },
+      { name: 'alt', days: [], last_result: 'OK' },
+    ],
+    history: { events: [] },
+  });
+  assert.strictEqual(got.hint, '部分账号尚未签到。');
+  assert.strictEqual(got.cls, 'side-dot warn');
+  assert.strictEqual(got.title, '今日已签 1/2');
+
+  got = render({
+    ok: true, today: '2026-12-22', local: { found: false },
+    accounts: [
+      { name: 'main', days: [], last_result: 'OK' },
+      { name: 'alt', days: [], last_result: 'OK' },
+    ],
+    history: { events: [] },
+  });
+  assert.strictEqual(got.hint, '今日尚未签到，点击一键签到。');
+  assert.strictEqual(got.cls, 'side-dot warn');
+  assert.strictEqual(got.title, '今日已签 0/2');
+
+  got = render({
+    ok: true, today: '2026-12-22', local: { found: false },
+    accounts: [
+      { name: 'main', days: [], credential_exists: false, last_result: 'ERROR' },
+      { name: 'alt', days: [], last_result: 'EXPIRED' },
+    ],
+    history: { events: [] },
+  });
+  assert.strictEqual(got.hint, '签到失败，查看日志原因。');
+  assert.strictEqual(got.cls, 'side-dot err');
+  assert.strictEqual(got.title, '全部 AI 版账号凭据不可用');
+
+  got = render({
+    ok: true, today: '2026-12-22', local: { found: false },
+    accounts: [
+      { name: 'main', days: [], credential_exists: false, last_result: 'ERROR' },
+      { name: 'alt', days: [], last_result: 'OK' },
+    ],
+    history: { events: [] },
+  });
+  assert.strictEqual(got.hint, '签到失败，查看日志原因。');
+  assert.strictEqual(got.cls, 'side-dot err');
+  assert.strictEqual(got.title, '1 个 AI 版账号凭据不可用');
+}
+
 /* 图例和实际颜色必须对得上：五种状态使用同一套 SVG 图形。 */
 function testLegendMatchesDotColors() {
   const css = fs.readFileSync(path.join(__dirname, 'assets', 'style.css'), 'utf8');
@@ -344,6 +471,8 @@ function main() {
     testFiveStatusGlyphs,
     testViewDetailsIsNotSignedIn,
     testMismatchedStatusFallsBackToException,
+    testWbaiSidebarBaseStates,
+    testWbaiMultiAccountSidebarStates,
     testLegendMatchesDotColors,
   ];
   tests.forEach((fn) => {

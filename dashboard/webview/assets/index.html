@@ -92,7 +92,7 @@
 </header>
 
 <div class="shell">
-  <!-- 侧边栏：在 WorkBuddy、Qoder CN 与 Trae 三个监控页之间切换。
+  <!-- 侧边栏：在 WorkBuddy、WorkBuddy AI 版、Qoder CN 与 Trae 四个监控页之间切换。
        名称下方展示该模块的最新事件，事件文字和左侧图形同心对齐。 -->
   <aside class="sidebar" aria-label="监控页面切换">
     <div class="side-title"
@@ -104,6 +104,16 @@
         <span class="side-event">
           <span class="side-dot busy" id="wbDot" data-state="busy"></span>
           <small class="side-event-text busy" id="wbSideHint">正在检测…</small>
+        </span>
+      </span>
+    </button>
+    <button class="side-tab" type="button" data-page="workbuddy-ai" id="sideWorkbuddyAi">
+      <span class="side-badge ai">AI</span>
+      <span class="side-text">
+        <b>WorkBuddy AI 版</b>
+        <span class="side-event">
+          <span class="side-dot busy" id="wbaiDot" data-state="busy"></span>
+          <small class="side-event-text busy" id="wbaiSideHint">正在检测…</small>
         </span>
       </span>
     </button>
@@ -532,7 +542,154 @@
       <div class="log" id="traeLog"></div>
     </section>
   </main>
+
+  <!-- WorkBuddy AI 版监控页（独立凭据 / 计划任务 / 本月历史 / 多账号） -->
+  <main class="page" id="page-workbuddy-ai" hidden>
+    <section class="cards">
+      <article class="card">
+        <span class="card-label">今日签到</span>
+        <strong class="card-value" id="wbaToday">—</strong>
+        <span class="card-hint" id="wbaTodayHint">等待查询</span>
+      </article>
+      <article class="card">
+        <span class="card-label">本月签到</span>
+        <strong class="card-value" id="wbaMonth">—</strong>
+        <span class="card-hint" id="wbaMonthHint">等待查询</span>
+      </article>
+      <article class="card">
+        <span class="card-label">账号</span>
+        <strong class="card-value" id="wbaAccounts">—</strong>
+        <span class="card-hint" id="wbaAccountsHint">等待查询</span>
+      </article>
+      <article class="card">
+        <span class="card-label">计划任务</span>
+        <strong class="card-value small" id="wbaTask">—</strong>
+        <span class="card-hint" id="wbaTaskHint">未检测</span>
+      </article>
+    </section>
+
+    <section class="actions">
+      <button class="btn primary" id="btnWbaiRefresh" title="重新读取 AI 版账号、本月签到历史与本机登录态（不联网）">刷新监控</button>
+      <button class="btn act" id="btnWbaiClaim" title="逐个账号查询并签到今日积分；已签到的账号会自动跳过">一键签到</button>
+      <button class="btn ghost" id="btnWbaiGrowth" title="真实调用 AI 版成长中心接口领取积分">成长中心</button>
+      <div class="spacer"></div>
+    </section>
+    <p class="hint" id="wbaiHint">AI 版使用独立凭据、账号目录与计划任务；刷新监控只读，签到与成长中心会真实改动服务端状态。</p>
+
+    <section class="pane account-pane pane-wbai-accounts">
+      <div class="pane-head">
+        <h2>账号</h2>
+        <div class="pane-tools">
+          <span class="growth-updated" id="wbaiAccountsAt">尚未刷新</span>
+          <button class="mini-btn" id="btnWbaiImport" title="重新读取本机 AI 版登录态并刷新凭据">导入账号</button>
+          <button class="mini-btn" id="btnWbaiBind" title="把本机 AI 版当前登录态绑定为独立账号">绑定当前</button>
+          <button class="mini-btn" id="btnWbaiAccountsRefresh" title="查询 AI 版当前主号的最新签到状态">刷新状态</button>
+        </div>
+      </div>
+      <div class="account-list" id="wbaiAccounts">
+        <p class="empty">正在自动同步 WorkBuddy AI 版账号…</p>
+      </div>
+    </section>
+
+    <section class="pane pane-service">
+      <div class="pane-head">
+        <h2>计划任务</h2>
+        <div class="svc-head">
+          <span class="svc-pill" id="wbaiSvcState">检测中…</span>
+          <button class="mini-btn" id="btnWbaiSvcRefresh" title="重新读取 WorkBuddyAIAutoSignin / WorkBuddyAIGrowthPoll 状态" disabled>刷新状态</button>
+        </div>
+      </div>
+      <div class="service-body">
+        <p class="svc-summary" id="wbaiSvcSummary">正在读取 WorkBuddy AI 版计划任务状态…</p>
+        <p class="svc-alert" id="wbaiSvcAlert" hidden></p>
+        <div class="svc-tasks" id="wbaiSvcTasks"></div>
+        <div class="svc-actions">
+          <button class="btn primary" id="btnWbaiSvcInstall" title="注册或更新 WorkBuddy AI 版计划任务" disabled>安装 / 修复</button>
+          <button class="btn ghost" id="btnWbaiSvcEnable" title="恢复 WorkBuddy AI 版任务按计划自动运行" disabled>启用</button>
+          <button class="btn ghost" id="btnWbaiSvcDisable" title="保留 AI 版任务但暂停自动运行" disabled>停用</button>
+          <button class="btn ghost" id="btnWbaiSvcRun" title="立即运行一次 WorkBuddy AI 版签到 + 成长中心" disabled>立即运行</button>
+          <button class="btn ghost" id="btnWbaiSvcStop" title="结束正在运行的 WorkBuddy AI 版任务" disabled>停止</button>
+          <button class="btn ghost danger" id="btnWbaiSvcUninstall" title="删除 WorkBuddy AI 版计划任务" disabled>卸载</button>
+          <span class="svc-hint">独立于 WorkBuddy 国内版任务</span>
+        </div>
+        <p class="svc-log" id="wbaiSvcLog"></p>
+      </div>
+    </section>
+
+    <section class="row2 trae-row">
+      <div class="pane pane-cal">
+        <div class="pane-head">
+          <h2>签到状态</h2>
+          <span class="growth-updated" id="wbaiCalAt">尚未查询</span>
+        </div>
+        <dl class="kv" id="wbaiKv">
+          <div><dt>今日签到</dt><dd>—</dd></div>
+          <div><dt>今日获得</dt><dd>—</dd></div>
+          <div><dt>本月签到</dt><dd>—</dd></div>
+          <div><dt>绑定账号</dt><dd>—</dd></div>
+          <div><dt>主账号</dt><dd>—</dd></div>
+          <div><dt>本机登录态</dt><dd>—</dd></div>
+        </dl>
+      </div>
+
+      <div class="pane pane-cal">
+        <div class="pane-head">
+          <h2>本月签到</h2>
+          <div class="pane-tools">
+            <select class="mini-select" id="wbaiCalAccount" title="选择要查看的账号">
+              <option value="__all__">全部账号</option>
+            </select>
+          </div>
+        </div>
+        <div class="cal" id="wbaiCal">
+          <p class="empty">正在自动同步 AI 版签到数据…</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="pane pane-wbai-history">
+      <div class="pane-head">
+        <h2>本月签到历史</h2>
+        <span class="growth-updated" id="wbaiHistoryAt">尚无记录</span>
+      </div>
+      <div class="trae-history" id="wbaiHistory">
+        <p class="empty">签到成功后会自动写入本月历史</p>
+      </div>
+    </section>
+
+    <section class="pane pane-log wbai-log-pane">
+      <div class="pane-head">
+        <h2>WorkBuddy AI 版日志</h2>
+        <div class="log-tools">
+          <span class="growth-updated" id="wbaiLogAt">尚无日志</span>
+          <button class="mini-btn" id="btnWbaiLogClear" title="清空当前显示，不删除日志文件">清空显示</button>
+        </div>
+      </div>
+      <div class="log" id="wbaiLog"></div>
+    </section>
+  </main>
 </div>
+
+<!-- 绑定 WorkBuddy AI 版账号 -->
+<dialog class="modal" id="wbaiBindDialog">
+  <form class="modal-card" id="wbaiBindForm" method="dialog">
+    <div class="modal-head">
+      <h2>绑定 AI 版当前账号</h2>
+      <button class="icon-btn" type="button" id="btnWbaiBindClose" aria-label="关闭">×</button>
+    </div>
+    <p class="modal-hint" id="wbaiBindHint">把本机 WorkBuddy AI 版的当前登录态保存为独立账号快照；请先登录 AI 版桌面端。绑定后可用于多账号轮换签到。</p>
+    <label class="field">
+      <span>账号备注名</span>
+      <input id="wbaiBindName" type="text" maxlength="32" spellcheck="false"
+             placeholder="例如：主号 / 小号 1（仅中英文、数字、点、下划线、短横线）">
+    </label>
+    <p class="form-error" id="wbaiBindError"></p>
+    <div class="modal-actions">
+      <button class="btn ghost" type="button" id="btnWbaiBindCancel">取消</button>
+      <button class="btn primary" type="submit" id="btnWbaiBindSave">绑定</button>
+    </div>
+  </form>
+</dialog>
 
 <!-- 添加 / 编辑 Trae 账号 -->
 <dialog class="modal" id="traeAccountDialog">

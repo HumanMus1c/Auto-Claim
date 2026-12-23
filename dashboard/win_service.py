@@ -114,6 +114,36 @@ QODER_TASKS = (
     },
 )
 
+# WorkBuddy AI 版使用两套独立任务（--workbuddy-ai-service + --edition ai），
+# 与国内版账号目录、日志、运行锁完全隔离，互不抢占、互不覆盖。
+AI_TASKS = (
+    {
+        "name": "WorkBuddyAIAutoSignin",
+        "label": "AI 版每日签到",
+        "when": "每天 7 次",
+        "base_times": SIGNIN_TIMES,
+        "forward": True,
+        "fallback": True,
+        "what": "AI 版签到 + 成长中心",
+        "action": "silent",
+        "minutes": 10,
+        "description": "WorkBuddy AI daily auto signin (silent, zero token)",
+    },
+    {
+        "name": "WorkBuddyAIGrowthPoll",
+        "label": "AI 版轮询补签",
+        "when": "每天 6 次",
+        "base_times": POLL_TIMES,
+        "forward": False,
+        "what": "AI 版补签 + 成长中心全套",
+        "action": "silent-poll",
+        "minutes": 5,
+        "description": "WorkBuddy AI poll (catch-up signin + growth center)",
+    },
+)
+AI_TASK_BY_NAME = {item["name"]: item for item in AI_TASKS}
+AI_TASK_NAMES = tuple(AI_TASK_BY_NAME)
+
 TASK_BY_NAME = {item["name"]: item for item in TASKS}
 TASK_NAMES = tuple(TASK_BY_NAME)
 QODER_TASK_BY_NAME = {item["name"]: item for item in QODER_TASKS}
@@ -141,7 +171,8 @@ TRAE_TASK_NAMES = tuple(TRAE_TASK_BY_NAME)
 # 会同时被空闲触发（同一个空闲事件），两个都排点就会变成 6 次；让签到任务
 # 排、轮询任务只保留每日时刻。主任务被停用时最多没有这 2 个补跑点，签到本身
 # 仍由每日时刻兜底。
-IDLE_PLANNERS = ("WorkBuddyAutoSignin", "QoderDailyCredits", "TraeDailyCheckin")
+IDLE_PLANNERS = ("WorkBuddyAutoSignin", "WorkBuddyAIAutoSignin",
+                 "QoderDailyCredits", "TraeDailyCheckin")
 
 # 主触发点之后的小时偏移。间隔控制在 1~2 小时：睡眠错过一两个点也能在醒来
 # 后一小时内补上，不依赖 StartWhenAvailable 的「只补最近一次」。
@@ -642,8 +673,15 @@ def qoder_status(log_path=None):
     return status(log_path, QODER_TASKS)
 
 
-def _install_script(runner, prefix_args, workdir):
+def _install_script(runner, prefix_args, workdir, specs=TASKS):
     base = " ".join(_quote_arg(arg) for arg in prefix_args)
+    task_names = [item["name"] for item in specs]
+    if specs is TASKS:
+        message = ("已安装并启用 2 个计划任务（WorkBuddyAutoSignin / WorkBuddyGrowthPoll），"
+                   "触发时刻已随机化并启用空闲补跑；签到任务另带登录/解锁兜底")
+    else:
+        message = ("已安装并启用 %d 个计划任务（%s），触发时刻已随机化并启用空闲补跑；"
+                   "签到任务另带登录/解锁兜底" % (len(task_names), " / ".join(task_names)))
     lines = [
         _PREAMBLE,
         "try {",
@@ -655,7 +693,7 @@ def _install_script(runner, prefix_args, workdir):
         "    $base = %s" % _ps_quote(base),
     ]
 
-    for spec in TASKS:
+    for spec in specs:
         args = (base + " " + spec["action"]).strip()
         times = random_times(spec)
         lines += [
@@ -687,7 +725,7 @@ def _install_script(runner, prefix_args, workdir):
     lines += [
         "    $verified = @()",
         "    foreach ($n in @(%s)) {"
-        % ",".join(_ps_quote(name) for name in TASK_NAMES),
+        % ",".join(_ps_quote(name) for name in task_names),
         "        $t = Get-ScheduledTask -TaskName $n -TaskPath '\\' -ErrorAction Stop",
         "        $i = Get-ScheduledTaskInfo -TaskName $n -TaskPath '\\' -ErrorAction Stop",
         "        $verified += [pscustomobject]@{",
@@ -699,7 +737,7 @@ def _install_script(runner, prefix_args, workdir):
         "    }",
         "    [pscustomobject]@{",
         "        ok = $true",
-        "        message = '已安装并启用 2 个计划任务（WorkBuddyAutoSignin / WorkBuddyGrowthPoll），触发时刻已随机化并启用空闲补跑；签到任务另带登录/解锁兜底'",
+        "        message = %s" % _ps_quote(message),
         "        tasks = $verified",
         "    } | ConvertTo-Json -Depth 5 -Compress",
         "} catch {",
@@ -710,8 +748,7 @@ def _install_script(runner, prefix_args, workdir):
     return "\n".join(lines)
 
 
-def install(runner, prefix_args, workdir=None):
-    """注册/修复两个计划任务，并回读确认。"""
+def _install_pair(runner, prefix_args, workdir, specs, kind):
     if not supported():
         raise ServiceError("计划任务管理仅支持 Windows", "unsupported")
     if not runner or not os.path.isfile(runner):
@@ -720,7 +757,7 @@ def install(runner, prefix_args, workdir=None):
     if workdir is None:
         workdir = os.path.dirname(os.path.abspath(runner))
 
-    raw = _parse_json(_run_ps(_install_script(runner, prefix_args, workdir),
+    raw = _parse_json(_run_ps(_install_script(runner, prefix_args, workdir, specs),
                               timeout=60))
     if not isinstance(raw, dict):
         raise ServiceError("PowerShell 返回无法解析，安装未完成", "ps-failed")
@@ -729,14 +766,33 @@ def install(runner, prefix_args, workdir=None):
         code, text = _classify(detail)
         raise ServiceError(text, code, detail=detail)
     # 记下基准点，后续重排以它为锚（否则每天在上一天结果上再抽，会漂）
-    remember_base("workbuddy",
-                  {item["name"]: item["base_times"] for item in TASKS})
+    remember_base(kind, {item["name"]: item["base_times"] for item in specs})
     return {
         "ok": True,
         "message": raw.get("message") or "已安装并启用计划任务",
         "tasks": raw.get("tasks") or [],
         "runner": "console",
     }
+
+
+def install(runner, prefix_args, workdir=None):
+    """注册/修复两个 WorkBuddy 国内版计划任务，并回读确认。"""
+    return _install_pair(runner, prefix_args, workdir, TASKS, "workbuddy")
+
+
+def install_ai(runner, prefix_args, workdir=None):
+    """注册/修复 WorkBuddy AI 版的两个独立计划任务。"""
+    return _install_pair(runner, prefix_args, workdir, AI_TASKS, "workbuddy-ai")
+
+
+def ai_status(log_path=None):
+    """读取 WorkBuddy AI 版两个计划任务的安装、启用、运行与最近执行信息。"""
+    return status(log_path, AI_TASKS)
+
+
+def ai_action(verb):
+    """只操作 WorkBuddy AI 版任务，不触碰国内版 / Qoder / Trae 任务。"""
+    return action(verb, AI_TASKS)
 
 
 def _action_script(verb, specs=TASKS):
@@ -1212,6 +1268,7 @@ JITTER_STATE_FILE = "schedule-jitter.json"
 
 RESHUFFLE_TABLES = {
     "workbuddy": TASKS,
+    "workbuddy-ai": AI_TASKS,
     "qoder": QODER_TASKS,
     "trae": TRAE_TASKS,
 }
@@ -1652,7 +1709,7 @@ def _append_console_log(text, data_dir=None):
 # 需要结构化字段。日志仍然照写，两边不冲突。
 
 ALERT_FILENAME = "service-alert.json"
-ALERT_KINDS = ("workbuddy", "qoder", "trae")
+ALERT_KINDS = ("workbuddy", "workbuddy-ai", "qoder", "trae")
 ALERT_REPORT_LIMIT = 800       # 单条原文上限，避免整份响应写进文件
 
 # 界面会直接显示的字段。其余（账号列表、原始 payload）一律不落盘。

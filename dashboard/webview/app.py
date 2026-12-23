@@ -211,7 +211,17 @@ _REG_CACHE = (0.0, [])
 _DESKTOP_HINTS = {
     "workbuddy": {
         "keywords": ("workbuddy",),
+        "process_keywords": ("workbuddy.exe", "workbuddy-app.exe"),
+        "exclude": ("workbuddy ai", "workbuddyai"),
         "dirs": (r"%ProgramFiles%\WorkBuddy", r"%ProgramFiles(x86)%\WorkBuddy"),
+        "launcher": None,
+    },
+    "workbuddy-ai": {
+        "keywords": ("workbuddy ai", "workbuddyai"),
+        "process_keywords": ("workbuddyai",),
+        "dirs": (r"%ProgramFiles%\WorkBuddyAI",
+                 r"%ProgramFiles(x86)%\WorkBuddyAI",
+                 r"%LOCALAPPDATA%\Programs\WorkBuddyAI"),
         "launcher": None,
     },
     "qoder": {
@@ -458,7 +468,10 @@ def _install_candidates(kind):
             yield os.path.dirname(exe), "启动器"
 
     for display, location, icon in _registry_installs():
-        if not any(word in display.lower() for word in spec["keywords"]):
+        lowered = display.lower()
+        if not any(word in lowered for word in spec["keywords"]):
+            continue
+        if any(word in lowered for word in spec.get("exclude", ())):
             continue
         for raw in (location, icon):
             folder = _registry_folder(raw)
@@ -504,9 +517,10 @@ def _desktop_state(kind):
     if os.name == "nt":
         try:
             names = _process_images()
+            words = _DESKTOP_HINTS[kind].get(
+                "process_keywords", _DESKTOP_HINTS[kind]["keywords"])
             state["running"] = any(
-                any(word in name for word in _DESKTOP_HINTS[kind]["keywords"])
-                for name in names)
+                any(word in name for word in words) for name in names)
         except Exception as exc:
             _trace("运行状态探测失败(%s): %r" % (kind, exc))
         try:
@@ -527,6 +541,14 @@ def _signin_log_path():
     return os.path.join(os.path.dirname(os.path.abspath(SIGNIN)), "signin.log")
 
 
+def _signin_ai_log_path():
+    """WorkBuddy AI 版独立的日志位置；与国内版 signin.log 隔离。"""
+    override = os.environ.get("WORKBUDDY_AI_SIGNIN_LOG")
+    if override:
+        return override
+    return os.path.join(os.path.dirname(os.path.abspath(SIGNIN)), "signin-ai.log")
+
+
 def _qoder_log_path():
     """qoder_signin.py 的默认日志位置；环境变量优先。"""
     override = os.environ.get("QODER_SIGNIN_LOG")
@@ -545,6 +567,7 @@ def _trae_log_path():
 
 SERVICE_ENTRY = {
     "workbuddy": "--service",
+    "workbuddy-ai": "--workbuddy-ai-service",
     "qoder": "--qoder-service",
     "trae": "--trae-service",
 }
@@ -1127,6 +1150,43 @@ def _trae_log_snapshot(limit=40):
     }
 
 
+def _signin_ai_log_snapshot(limit=60):
+    """读取 signin-ai.log 末尾几行，供 WorkBuddy AI 页展示。"""
+    path = _signin_ai_log_path()
+    try:
+        stat = os.stat(path)
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            lines = [line.rstrip("\r\n") for line in fh]
+    except OSError:
+        return {"path": path, "at": None, "lines": []}
+    return {
+        "path": path,
+        "at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(stat.st_mtime)),
+        "lines": [line for line in lines if line.strip()][-limit:],
+    }
+
+
+def _append_ai_log(payload):
+    """把手动操作结果补写进 signin-ai.log，刷新页面后仍能看到。"""
+    if not isinstance(payload, dict):
+        return
+    try:
+        text = json.dumps(payload, ensure_ascii=False, default=str)
+        line = "[%s] %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), text)
+        with open(_signin_ai_log_path(), "a", encoding="utf-8") as fh:
+            fh.write(line)
+    except (OSError, TypeError, ValueError):
+        pass
+
+
+def _append_ai_log_line(text):
+    try:
+        with open(_signin_ai_log_path(), "a", encoding="utf-8") as fh:
+            fh.write("[%s] %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), text))
+    except OSError:
+        pass
+
+
 def _append_trae_log(payload, action="console"):
     """把控制台触发的结果写进 trae_signin.log。
 
@@ -1531,6 +1591,10 @@ class Api:
         self._trae_busy = False
         self._trae_state_lock = threading.Lock()
         self._trae_last = None
+        # WorkBuddy AI 版同样使用独立忙碌状态，不能与国内版互相阻塞。
+        self._wbai_busy = False
+        self._wbai_state_lock = threading.Lock()
+        self._wbai_last = None
         # 创建窗口之前探测到的主题，随 bootstrap 首批数据交给前端。
         self._initial_theme = dict(initial_theme or _system_theme())
 
@@ -1574,7 +1638,7 @@ class Api:
             # 本机桌面端安装 / 运行状态：侧边栏状态点用它区分
             # 「未安装」「已安装未登录」「已连接」，而不是只看登录态
             "desktop": {kind: _desktop_state(kind)
-                        for kind in ("workbuddy", "qoder", "trae")},
+                        for kind in ("workbuddy", "workbuddy-ai", "qoder", "trae")},
             "readonly": list(READONLY_ACTIONS),
             "actions": [
                 {"key": k, "label": v["label"], "write": v["write"],
@@ -1592,12 +1656,13 @@ class Api:
         self._window = window_id
 
     @staticmethod
-    def _invoke(action):
+    def _invoke(action, edition=None):
         """在当前进程里跑 signin.py 的 _run()，捕获它打印的 JSON。
 
         signin.py 的输出约定是「向 stdout 打一行 JSON」，emit() 内部就是
         print(payload)。这里把 stdout 临时换成 StringIO 即可拿到，
-        不必改上游一行代码。
+        不必改上游一行代码。edition 缺省固定为国内版（--service / 控制台
+        国内版链路不会漂移到 AI 版），edition="ai" 时按 AI 版凭据目录/日志运行。
         """
         try:
             signin = _load_signin()
@@ -1615,12 +1680,13 @@ class Api:
             return 1, "", ("signin 模块缺少 _run()，来源：%s；"
                            "sys.path 前 3 项：%s" % (where, sys.path[:3]))
 
+        edition = edition or "cn"
         buf = io.StringIO()
         stdout, stderr = sys.stdout, sys.stderr
         sys.stdout = sys.stderr = buf
         try:
             with _SIGNIN_LOCK:
-                code = signin._run(action)
+                code = signin._run(action, edition=edition)
         except SystemExit as exc:                 # _run 不该 exit，兜一下
             code = exc.code if isinstance(exc.code, int) else 1
         except Exception as exc:
@@ -1998,6 +2064,229 @@ class Api:
                     "error": "%s: %s" % (type(exc).__name__, exc)}
         _append_log("WorkBuddy 导入账号：%s" % report)
         return {"ok": bool(ok), "report": report}
+
+    # ---------- WorkBuddy AI 版（独立凭据 / 计划任务 / 本月历史 / 多账号） ----------
+
+    @staticmethod
+    def _wbai_local_auth(signin):
+        """只读探测本机 AI 版登录凭据（不解密、不联网）。"""
+        path, looked = signin.find_auth_file("ai")
+        out = {"found": bool(path and os.path.exists(path)),
+               "path": path or "", "looked_in": list(looked)}
+        if out["found"]:
+            try:
+                session = signin.load_session_retry(path)
+                kind = signin._token_format((session.get("auth") or {}).get("accessToken"))
+                out.update(signin._public_workbuddy_account(session, kind))
+            except Exception as exc:
+                out["error"] = "%s: %s" % (type(exc).__name__, exc)
+        return out
+
+    def workbuddy_ai_monitor(self):
+        """读取 AI 版账号、本月签到历史、本机登录态与日志（不联网）。"""
+        result = {
+            "ok": True,
+            "path": SIGNIN,
+            "exists": os.path.isfile(SIGNIN),
+            "log": _signin_ai_log_snapshot(),
+            "desktop": _desktop_state("workbuddy-ai"),
+        }
+        if not result["exists"]:
+            result.update(ok=False, error="未找到 signin.py")
+            return result
+
+        with self._wbai_state_lock:
+            busy = self._wbai_busy
+        if busy and isinstance(self._wbai_last, dict):
+            cached = dict(self._wbai_last)
+            cached.update(ok=True, busy=True, log=result["log"],
+                          desktop=result["desktop"])
+            return cached
+
+        try:
+            with _SIGNIN_LOCK:
+                signin = _load_signin()
+                _reset_signin_budget(signin)
+                with signin.edition_scope("ai"):
+                    listed = signin.list_accounts()
+                    history = signin.checkin_history()
+                    local = self._wbai_local_auth(signin)
+        except Exception as exc:
+            return dict(result, ok=False, busy=False,
+                        error="%s: %s" % (type(exc).__name__, exc))
+
+        by_name = {item.get("name"): item for item in history.get("accounts", [])}
+        rows = []
+        for row in listed.get("accounts", []):
+            hist = by_name.get(row.get("name")) or {}
+            item = dict(row)
+            item["month_days"] = hist.get("count", 0)
+            item["days"] = hist.get("days", [])
+            rows.append(item)
+        today = time.strftime("%Y-%m-%d")
+        today_checked = [
+            row["name"] for row in rows
+            if any(day.get("date") == today for day in row.get("days", []))
+        ]
+        data = dict(result, busy=False, accounts=rows,
+                    active=listed.get("active"),
+                    directory=listed.get("directory"),
+                    report=listed.get("report"),
+                    account_count=len(rows),
+                    history=history,
+                    today=today,
+                    today_checked=today_checked,
+                    today_count=len(today_checked),
+                    local=local,
+                    at=time.strftime("%Y-%m-%d %H:%M:%S"))
+        self._wbai_last = data
+        return data
+
+    def workbuddy_ai_history(self, month=None):
+        """读取指定月份（默认本月）的 AI 版签到历史。"""
+        if not os.path.isfile(SIGNIN):
+            return {"ok": False, "error": "未找到 signin.py"}
+        try:
+            with _SIGNIN_LOCK:
+                signin = _load_signin()
+                with signin.edition_scope("ai"):
+                    data = signin.checkin_history(month)
+            return dict(data, ok=True)
+        except Exception as exc:
+            return {"ok": False,
+                    "error": "%s: %s" % (type(exc).__name__, exc)}
+
+    def workbuddy_ai_run(self, action):
+        """异步执行 AI 版命令（status / claim / auto / growth）。"""
+        if not os.path.isfile(SIGNIN):
+            return {"ok": False, "error": "未找到 signin.py"}
+        if action not in ("status", "claim", "auto", "growth"):
+            return {"ok": False, "error": "未知命令：%s" % action}
+        with self._wbai_state_lock:
+            if self._wbai_busy:
+                return {"ok": False, "error": "WorkBuddy AI 版任务正在执行，请稍后再试"}
+            self._wbai_busy = True
+        threading.Thread(target=self._workbuddy_ai_worker, args=(action,),
+                         daemon=True).start()
+        return {"ok": True, "action": action}
+
+    def _workbuddy_ai_worker(self, action):
+        labels = {"status": "刷新监控", "claim": "签到",
+                  "auto": "签到 + 成长中心", "growth": "成长中心"}
+        event = {"action": action, "exit": 2, "payload": None}
+        try:
+            stamp = time.strftime("%H:%M:%S")
+            self._push("wbai_log", "[%s] %s" % (stamp, labels.get(action, action)))
+            code, stdout, stderr = self._invoke(action, edition="ai")
+            parsed = self._parse_payload(stdout)
+            if parsed is not None:
+                for item in self._summarize(parsed):
+                    self._push("wbai_log", item)
+                _append_ai_log(parsed)
+            else:
+                for raw in stdout.splitlines():
+                    self._push("wbai_log", raw)
+            if stderr:
+                for line in stderr.splitlines():
+                    self._push("wbai_log", "[stderr] " + line)
+                    _append_ai_log_line("[stderr] " + line)
+            self._push("wbai_log", "[%s] exit=%s" % (time.strftime("%H:%M:%S"), code))
+            event = {"action": action, "exit": code, "payload": parsed}
+        except Exception as exc:
+            detail = "%s: %s" % (type(exc).__name__, exc)
+            _append_ai_log_line("异常：" + detail)
+            self._push("wbai_log", "异常：" + detail)
+            event["error"] = detail
+        finally:
+            event["at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            event["log"] = _signin_ai_log_snapshot()
+            with self._wbai_state_lock:
+                self._wbai_busy = False
+            self._push("wbai_done", event)
+
+    def workbuddy_ai_account_action(self, action, name=None):
+        """AI 版多账号管理：bind / use / unbind / accounts。"""
+        if action not in ("bind", "use", "unbind", "accounts"):
+            return {"ok": False, "error": "未知账号操作：%s" % action}
+        if not os.path.isfile(SIGNIN):
+            return {"ok": False, "error": "未找到 signin.py"}
+        with self._wbai_state_lock:
+            if self._wbai_busy:
+                return {"ok": False, "error": "WorkBuddy AI 版任务正在执行，请稍后再试"}
+        try:
+            with _SIGNIN_LOCK:
+                signin = _load_signin()
+                with signin.edition_scope("ai"):
+                    if action == "accounts":
+                        result = dict(signin.list_accounts(), result="ACCOUNTS")
+                    elif action == "bind":
+                        if not name or not str(name).strip():
+                            return {"ok": False, "error": "请输入账号备注名"}
+                        result = dict(signin.bind_account(str(name).strip()),
+                                      result="BOUND")
+                    elif action == "use":
+                        result = dict(signin.use_account(name), result="ACTIVE")
+                    else:
+                        result = dict(signin.unbind_account(name), result="UNBOUND")
+        except Exception as exc:
+            report = getattr(exc, "report", None) or "%s: %s" % (
+                type(exc).__name__, exc)
+            result = {"ok": False, "error": report,
+                      "result": getattr(exc, "result", "ERROR")}
+        if result.get("result") in ("BOUND", "ACTIVE", "UNBOUND", "ACCOUNTS"):
+            result.setdefault("ok", True)
+            if result.get("result") != "ACCOUNTS":
+                _append_ai_log({"result": result.get("result"),
+                                "account": result.get("account"),
+                                "report": result.get("report")})
+                _append_log("WorkBuddy AI 账号 %s：%s"
+                            % (action, result.get("report") or result.get("error") or ""))
+        return result
+
+    def workbuddy_ai_import(self):
+        """重新读取本机 AI 版登录态（只读校验）。"""
+        if not os.path.isfile(SIGNIN):
+            return {"ok": False, "error": "未找到 signin.py"}
+        try:
+            with _SIGNIN_LOCK:
+                ok, report = _reimport_local("workbuddy-ai")
+        except Exception as exc:
+            return {"ok": False,
+                    "error": "%s: %s" % (type(exc).__name__, exc)}
+        _append_log("WorkBuddy AI 导入账号：%s" % report)
+        return {"ok": bool(ok), "report": report}
+
+    def workbuddy_ai_service_status(self):
+        """读取 WorkBuddy AI 版独立计划任务状态。"""
+        try:
+            import win_service
+            return win_service.ai_status(_signin_ai_log_path())
+        except Exception as exc:
+            return _service_status_failure(exc)
+
+    def workbuddy_ai_service_action(self, action):
+        """安装/卸载/启用/停用/立即运行/停止 AI 版计划任务。"""
+        allowed = ("install", "uninstall", "enable", "disable", "run", "stop")
+        if action not in allowed:
+            return {"ok": False, "error": "未知服务操作：%s" % action}
+        try:
+            import win_service
+            if action == "install":
+                if not os.path.isfile(SIGNIN):
+                    result = _missing_script("signin.py", "WorkBuddy AI")
+                else:
+                    runner, prefix = _service_runner("workbuddy-ai")
+                    result = win_service.install_ai(
+                        runner, prefix, workdir=os.path.dirname(SIGNIN))
+            else:
+                result = win_service.ai_action(action)
+        except Exception as exc:
+            result = _service_error(exc)
+
+        result["status"] = self.workbuddy_ai_service_status()
+        text = result.get("message") or result.get("error") or "操作完成"
+        _append_log("WorkBuddy AI 计划任务 %s: %s" % (action, text))
+        return result
 
     def qoder_import(self):
         """重新读取本机 Qoder CN 登录态，供账号卡片「导入账号」使用。"""
@@ -2504,11 +2793,12 @@ def _record_idle(kind, ok):
         pass
 
 
-def _service_main(argv):
-    """计划任务入口：``--service silent`` / ``silent-poll``。
+def _service_main(argv, edition=None, kind="workbuddy"):
+    """计划任务入口：``--service silent`` / ``--workbuddy-ai-service silent``。
 
     由 win_service 注册的计划任务调用。直接复用 Api._invoke()，不创建窗口，
-    也不需要 pywebview；silent 类命令的结果由 signin.emit() 写进 signin.log。
+    也不需要 pywebview；silent 类命令的结果由 signin.emit() 写进对应版次的
+    日志（国内版 signin.log / AI 版 signin-ai.log）。
 
     失败时不再只是「静默退出」：把原文写进失败记录、拉起控制台、重新导入
     本机登录态并限时重试一次（见 _handle_service_failure）。
@@ -2516,21 +2806,21 @@ def _service_main(argv):
     action = argv[0] if argv else ""
     allowed = ("silent", "silent-poll", "silent-growth")
     if action not in allowed:
-        _append_log("[service] 未知或缺少动作：%r（可用：%s）"
-                    % (action, " / ".join(allowed)))
+        _append_log("[%s] 未知或缺少动作：%r（可用：%s）"
+                    % (kind, action, " / ".join(allowed)))
         return 2
 
     started = time.monotonic()
     stdout = ""
     try:
-        code, stdout, stderr = Api._invoke(action)
+        code, stdout, stderr = Api._invoke(action, edition=edition)
     except Exception as exc:
         import traceback
         detail = "".join(traceback.format_exception_only(type(exc), exc)).strip()
-        _append_log("[service] %s 启动失败：%s" % (action, detail))
+        _append_log("[%s] %s 启动失败：%s" % (kind, action, detail))
         try:
             with open(_crash_path(), "a", encoding="utf-8") as fh:
-                fh.write("[service %s] %s\n" % (action, detail))
+                fh.write("[%s %s] %s\n" % (kind, action, detail))
         except Exception:
             pass
         code, stderr = 1, ""
@@ -2538,16 +2828,19 @@ def _service_main(argv):
 
     # silent 正常时 stdout 为空；异常或加载失败才会有内容，落盘便于事后追溯。
     for line in (stderr or "").splitlines() + (stdout or "").splitlines():
-        _append_log("[service] " + line)
-    if _idle_skipped("workbuddy"):
+        if kind == "workbuddy-ai":
+            _append_ai_log_line("[service] " + line)
+        else:
+            _append_log("[service] " + line)
+    if _idle_skipped(kind):
         # 空闲触发撞上「刚跑过、还在冷却」：正常结束，不写失败记录、不重排
         return 0
     # 以 0 退出但 result 是 AUTH_ERROR 的情况也要走自愈，判断交给这里。
     exit_code = _handle_service_failure(
-        "workbuddy", action, code if isinstance(code, int) else 1, stdout,
+        kind, action, code if isinstance(code, int) else 1, stdout,
         time.monotonic() - started)
-    _record_idle("workbuddy", exit_code == 0)
-    _reshuffle_schedule("workbuddy")
+    _record_idle(kind, exit_code == 0)
+    _reshuffle_schedule(kind)
     return exit_code
 
 
@@ -2611,12 +2904,14 @@ def _side_service_main(name, loader, argv):
 # 登录态」：原样展示报错，同时真的去读一遍本机客户端的登录态，再重试。
 
 SERVICE_TASK_NAME = {"workbuddy": "WorkBuddyAutoSignin",
+                     "workbuddy-ai": "WorkBuddyAIAutoSignin",
                      "qoder": "QoderDailyCredits",
                      "trae": "TraeDailyCheckin"}
 
 # 计划任务的 ExecutionTimeLimit 减去 60 秒安全余量；重试必须在这之内结束，
 # 否则任务会被任务计划程序直接强杀，连重试结论都写不回去。
-SERVICE_TIME_LIMIT = {"workbuddy": 540, "qoder": 240, "trae": 540}
+SERVICE_TIME_LIMIT = {"workbuddy": 540, "workbuddy-ai": 540,
+                      "qoder": 240, "trae": 540}
 
 RETRY_MIN_SECONDS = 60         # 剩余时间不足这么多就不重试
 SURFACE_COOLDOWN = 6 * 3600    # 同一类型失败，6 小时内不重复拉起窗口
@@ -2626,6 +2921,8 @@ FAIL_RESULTS = ("ERROR", "AUTH_ERROR", "NO_AUTH", "NO_CLIENT",
 
 
 def _service_log_path(kind):
+    if kind == "workbuddy-ai":
+        return _signin_ai_log_path()
     if kind == "qoder":
         return _qoder_log_path()
     if kind == "trae":
@@ -2708,15 +3005,18 @@ def _service_failure(kind, code, stdout=""):
 def _reimport_local(kind):
     """重新读取本机客户端登录态；返回 (ok, 一句可展示的结论)。"""
     try:
-        if kind in ("workbuddy", "qoder"):
-            if kind == "workbuddy":
+        if kind in ("workbuddy", "workbuddy-ai", "qoder"):
+            if kind in ("workbuddy", "workbuddy-ai"):
                 signin = _load_signin()
-                auth_file, _looked = signin.find_auth_file()
+                auth_file, _looked = signin.find_auth_file(
+                    "ai" if kind == "workbuddy-ai" else "cn")
                 if not auth_file:
-                    return False, "未找到本机 WorkBuddy 登录凭据"
+                    return False, ("未找到本机 WorkBuddy AI 版登录凭据"
+                                   if kind == "workbuddy-ai"
+                                   else "未找到本机 WorkBuddy 登录凭据")
                 session = signin.resolve_session(
                     signin.load_session_retry(auth_file))
-                label = "WorkBuddy"
+                label = "WorkBuddy AI 版" if kind == "workbuddy-ai" else "WorkBuddy"
             else:
                 session = _load_qoder().load_session()
                 label = "Qoder"
@@ -2770,18 +3070,21 @@ def _retry_service_action(kind, action, elapsed):
                       % elapsed)
     budget = int(min(budget, 240))
 
-    if kind == "workbuddy":
+    if kind in ("workbuddy", "workbuddy-ai"):
         old = os.environ.get("WORKBUDDY_BUDGET_SECONDS")
         os.environ["WORKBUDDY_BUDGET_SECONDS"] = str(budget)
         try:
-            code, stdout, _stderr = Api._invoke(action)
+            if kind == "workbuddy-ai":
+                code, stdout, _stderr = Api._invoke(action, edition="ai")
+            else:
+                code, stdout, _stderr = Api._invoke(action)
         finally:
             if old is None:
                 os.environ.pop("WORKBUDDY_BUDGET_SECONDS", None)
             else:
                 os.environ["WORKBUDDY_BUDGET_SECONDS"] = old
         payload = (Api._parse_payload(stdout or "")
-                   or _last_log_payload("workbuddy") or {})
+                   or _last_log_payload(kind) or {})
     else:
         try:
             code = _run_side_once(kind, action, budget=budget)
@@ -2896,6 +3199,8 @@ def _log_recovery(kind, record):
             _append_trae_log({"result": "RECOVERY", "report": line}, "recovery")
         elif kind == "qoder":
             _append_qoder_log({"result": "RECOVERY", "report": line})
+        elif kind == "workbuddy-ai":
+            _append_ai_log_line(line)
         else:
             _append_log(line)
 
@@ -3265,6 +3570,8 @@ if __name__ == "__main__":
     _entry = next((a for a in sys.argv[1:] if a != "--tray"), "")
     if _entry == "--service":
         sys.exit(_service_main(sys.argv[2:]))
+    if _entry == "--workbuddy-ai-service":
+        sys.exit(_service_main(sys.argv[2:], edition="ai", kind="workbuddy-ai"))
     if _entry == "--qoder-service":
         sys.exit(_side_service_main("qoder-service", _load_qoder,
                                     sys.argv[2:]))

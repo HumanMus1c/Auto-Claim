@@ -93,7 +93,7 @@ HIBERNATE_SETTING_GUID = "9d7815a6-7ee4-497e-8888-515a05f02364"
 
 STATE_PREFIX = "idle-guard-"
 PLAN_PREFIX = "idle-plan-"
-KINDS = ("workbuddy", "qoder", "trae")
+KINDS = ("workbuddy", "workbuddy-ai", "qoder", "trae")
 
 CREATE_NO_WINDOW = 0x08000000
 

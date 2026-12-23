@@ -1376,12 +1376,15 @@ main {
 /* ---------- Trae 多账号监控 ---------- */
 
 .side-badge.t { font-family: "Cascadia Mono", Consolas, monospace; }
+.side-badge.ai { font-size: 11px; letter-spacing: -.2px; }
 
 .pane-trae-accounts,
 .pane-qoder-account,
 .pane-workbuddy-account,
+.pane-wbai-accounts,
 .pane-trae-usage,
-.pane-trae-history { flex: 0 0 auto; }
+.pane-trae-history,
+.pane-wbai-history { flex: 0 0 auto; }
 
 .trae-row { align-items: stretch; }
 
@@ -1539,6 +1542,12 @@ main {
   color: var(--warn);
   border-color: color-mix(in srgb, var(--warn) 45%, transparent);
   background: color-mix(in srgb, var(--warn) 10%, transparent);
+  font-weight: 600;
+}
+.ta-badge.region-ai {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
   font-weight: 600;
 }
 
@@ -1765,6 +1774,7 @@ main {
 }
 
 .trae-log-pane { min-height: 220px; max-height: 300px; }
+.wbai-log-pane { min-height: 220px; max-height: 300px; }
 
 /* ---------- 弹窗（Trae 账号 / 设置） ---------- */
 

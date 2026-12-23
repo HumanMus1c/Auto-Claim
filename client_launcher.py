@@ -67,8 +67,19 @@ _CLIENTS = {
         "processes": ("workbuddy.exe", "workbuddy-app.exe"),
         "env": "WORKBUDDY_EXE",
         "registry_tokens": ("workbuddy",),
+        "registry_exclude": ("workbuddy ai", "workbuddyai"),
         "exe_names": ("WorkBuddy.exe", "WorkBuddy-app.exe"),
-        "folders": ("WorkBuddy", "WorkBuddyAI"),
+        "folders": ("WorkBuddy",),
+        "folders_exclude": ("workbuddyai",),
+    },
+    "workbuddy-ai": {
+        # AI 版（WorkBuddy AI）安装目录为 WorkBuddyAI\WorkBuddyAI.exe，版本目录里
+        # 同一布局存在 WorkBuddyAI-app.exe；与国内版进程名互不重叠。
+        "processes": ("workbuddyai.exe", "workbuddyai-app.exe"),
+        "env": "WORKBUDDY_AI_EXE",
+        "registry_tokens": ("workbuddy ai", "workbuddyai"),
+        "exe_names": ("WorkBuddyAI.exe", "WorkBuddyAI-app.exe"),
+        "folders": ("WorkBuddyAI",),
     },
     "qoder": {
         "processes": ("qoder cn.exe", "qoder.exe"),
@@ -246,6 +257,8 @@ def _registry_candidates(spec):
                             lowered = display.lower()
                             if not any(token in lowered for token in spec["registry_tokens"]):
                                 continue
+                            if any(token in lowered for token in spec.get("registry_exclude", ())):
+                                continue
                             for field in ("InstallLocation", "DisplayIcon"):
                                 try:
                                     value = winreg.QueryValueEx(sub, field)[0]
@@ -296,6 +309,8 @@ def _common_candidates(spec):
                     if not entry.is_dir():
                         continue
                     lowered = entry.name.lower()
+                    if any(word in lowered for word in spec.get("folders_exclude", ())):
+                        continue
                     if not any(folder.lower() in lowered for folder in spec["folders"]):
                         continue
                     for name in spec["exe_names"]:

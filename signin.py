@@ -77,7 +77,7 @@ import urllib.request
 import urllib.parse
 import uuid
 from contextlib import closing, contextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 try:
     import client_launcher
@@ -188,8 +188,15 @@ _CLIENT_LAUNCH_DONE = False
 # 桌面端同一时刻只保存一个账号的令牌，所以每个账号的凭据是 bind 时的快照；脚本按快照
 # 依次请求，不需要真的在客户端里来回切登录。
 ACCOUNTS_DIRNAME = "accounts"
+ACCOUNTS_DIRNAME_AI = "accounts-ai"
 ACCOUNTS_REGISTRY_NAME = "accounts.json"
 ACCOUNTS_VERSION = 1
+# 当前进程正在处理的客户端版本。命令行 / 计划任务入口会在一次运行内设置它，
+# 账号目录、日志、空闲补跑和客户端拉起都据此隔离国内版与 AI 版。
+# ``_EDITION_PINNED`` 为 True 表示正处于一次显式/推断出版次的运行上下文里；
+# 未进入上下文（如测试直接调用 find_auth_file()）时仍按环境变量与历史探测顺序。
+_EDITION = EDITION_CN
+_EDITION_PINNED = False
 # 账号名会用于生成凭据副本文件名，只放行"中英文/数字/点/下划线/短横线"，且首字符不能是
 # 符号：这样 "."、".."、"-x"（会被当成命令行参数）这类名字在入口就被挡掉。
 ACCOUNT_NAME_RE = re.compile(r"[0-9A-Za-z\u4e00-\u9fff][0-9A-Za-z\u4e00-\u9fff._-]{0,31}")
@@ -353,22 +360,82 @@ def _valid_token(token):
             and re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", token) is not None)
 
 
+def parse_edition(value=None, default=EDITION_CN):
+    """把 ``--edition`` / ``WORKBUDDY_EDITION`` 归一成 ``cn`` / ``ai``。
+
+    未显式指定时默认国内版，保持所有旧调用与旧计划任务的行为不变。
+    接受常见的别名（workbuddy-ai、international、国内版等），参数非法时抛
+    ``ValueError``，由 main() 统一转成一条可落盘的 ERROR。
+    """
+    if value is None:
+        value = os.environ.get("WORKBUDDY_EDITION")
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return default
+    text = str(value).strip().casefold()
+    if text in ("ai", "workbuddy-ai", "workbuddy_ai", "workbuddy ai",
+                "international", "intl", "ai版", "ai 版", "国际", "国际版"):
+        return EDITION_AI
+    if text in ("cn", "workbuddy", "workbuddy-cn", "workbuddy_cn",
+                "workbuddy cn", "domestic", "国内", "国内版"):
+        return EDITION_CN
+    raise ValueError("版次只能是 cn 或 ai，收到：%s" % value)
+
+
+def _edition(value=None):
+    """当前上下文的版次；显式参数优先，其次已固定的运行上下文，最后环境变量/国内版。"""
+    if value is not None:
+        return parse_edition(value)
+    if _EDITION_PINNED:
+        return _EDITION
+    env = os.environ.get("WORKBUDDY_EDITION")
+    if env:
+        return parse_edition(env)
+    return EDITION_CN
+
+
+def edition_label(edition=None):
+    return "AI 版" if _edition(edition) == EDITION_AI else "国内版"
+
+
+@contextmanager
+def edition_scope(edition=None):
+    """在 with 块内临时切换当前版次，退出时恢复原值。
+
+    控制台是常驻进程，会在同一进程里交替调用国内版与 AI 版；不恢复的话，
+    一次 AI 版调用后，不带 edition 的旧接口会继续按 AI 查找凭据。
+    显式 edition 优先于 WORKBUDDY_EDITION；未传 edition 时按环境变量/国内版固定。
+    """
+    global _EDITION, _EDITION_PINNED
+    previous = (_EDITION, _EDITION_PINNED)
+    _EDITION = parse_edition(edition) if edition is not None else _edition(None)
+    _EDITION_PINNED = True
+    try:
+        yield _EDITION
+    finally:
+        _EDITION, _EDITION_PINNED = previous
+
+
 def _session_edition(session):
     """凭据属于哪一版客户端。只看 auth.domain 与显式 endpoint 的主机名，不解密、不联网。"""
     auth = session.get("auth") if isinstance(session, dict) else None
     if not isinstance(auth, dict):
         return EDITION_CN
     domain = auth.get("domain")
-    if isinstance(domain, str) and domain.casefold() == AI_DOMAIN:
-        return EDITION_AI
+    if isinstance(domain, str):
+        if domain.casefold() == AI_DOMAIN:
+            return EDITION_AI
+        if domain.strip():
+            return EDITION_CN
     endpoint = auth.get("endpoint")
     if isinstance(endpoint, str) and endpoint:
         try:
-            if (urllib.parse.urlsplit(endpoint).hostname or "").casefold() == AI_DOMAIN:
+            host = (urllib.parse.urlsplit(endpoint).hostname or "").casefold()
+            if host == AI_DOMAIN:
                 return EDITION_AI
         except ValueError:
             pass
-    return EDITION_CN
+    # 凭据没有版本特征时，沿用当前运行版次（AI 版上下文里按 AI 处理）。
+    return _edition()
 
 
 def session_endpoint(session):
@@ -616,7 +683,8 @@ def find_workbuddy_runtime(edition=EDITION_CN):
     国内版与 AI 版互不回退：另一版客户端解不开这份信封（只会得到 KEY_MISMATCH），
     找不到时如实报告 RUNTIME_NOT_FOUND 更容易排查。macOS 暂只支持国内版的 WorkBuddy.app。
     """
-    override = os.environ.get("WORKBUDDY_EXE")
+    env_name = "WORKBUDDY_AI_EXE" if edition == EDITION_AI else "WORKBUDDY_EXE"
+    override = os.environ.get(env_name)
     if override:
         path = os.path.abspath(os.path.expanduser(override))
         if not os.path.isfile(path) or (os.name != "nt" and not os.access(path, os.X_OK)):
@@ -660,15 +728,17 @@ def _ensure_client_running():
     if client_launcher is None or not _SCHEDULED_LAUNCH or _CLIENT_LAUNCH_DONE:
         return
     _CLIENT_LAUNCH_DONE = True
+    edition = _edition()
+    kind = "workbuddy-ai" if edition == EDITION_AI else "workbuddy"
     exe = None
     try:
-        exe = find_workbuddy_runtime()
+        exe = find_workbuddy_runtime(edition)
     except AuthError:
         pass
     except Exception:
         pass
     try:
-        client_launcher.ensure_client_running("workbuddy", exe=exe)
+        client_launcher.ensure_client_running(kind, exe=exe)
     except Exception:
         pass
 
@@ -774,6 +844,13 @@ def _mask_value(value):
     return text[:4] + "…" + text[-4:]
 
 
+def _region_fields(session):
+    """按凭据所属客户端版本返回 region / region_label / region_kind。"""
+    if _session_edition(session) == EDITION_AI:
+        return {"region": "AI", "region_label": "AI 版", "region_kind": "ai"}
+    return {"region": "CN", "region_label": "国内", "region_kind": "cn"}
+
+
 def _public_workbuddy_account(session, kind):
     account = session.get("account") or {}
     auth = session.get("auth") or {}
@@ -781,11 +858,9 @@ def _public_workbuddy_account(session, kind):
         "uid_masked": _mask_value(account.get("uid")),
         "uin_masked": _mask_value(account.get("uin")),
         "domain": str(auth.get("domain") or ""),
-        "endpoint": str(auth.get("endpoint") or DEFAULT_ENDPOINT).rstrip("/"),
+        "endpoint": session_endpoint(session),
         "credential_format": kind,
-        "region": "CN",
-        "region_label": "国内",
-        "region_kind": "cn",
+        **_region_fields(session),
     }
 
 
@@ -794,7 +869,7 @@ def run_doctor(session):
     kind = _token_format(session["auth"]["accessToken"])
     out = {"result": "AUTH_READY", "credential_format": kind, "needs_attention": False,
            "report": "本地凭据格式有效；未验证服务端登录状态", "online_checked": False,
-           "region": "CN", "region_label": "国内", "region_kind": "cn",
+           **_region_fields(session),
            "account": _public_workbuddy_account(session, kind)}
     if kind == "sym-v1":
         runtime = find_workbuddy_runtime(_session_edition(session))
@@ -900,20 +975,68 @@ def _budget_slice(seconds):
     _budget_seconds = max(0.0, float(seconds))
 
 
-def find_auth_file():
+def find_auth_file(edition=None):
     """按平台探测 WorkBuddy 桌面端写出的登录凭据文件，支持环境变量覆盖。
 
     返回 (path_or_None, looked_in) —— looked_in 始终是脚本实际检查过的路径列表，
     供 NO_AUTH 报错时显示，避免与代码实现漂移。
+
+    不传 edition、也没有设置 ``WORKBUDDY_EDITION`` 时保留历史探测顺序（国内版
+    优先、AI 版兜底），兼容旧安装与既有测试；显式指定版次后只检查该版凭据，
+    绝不把另一版客户端解不开的信封拿来做签到。
     """
-    override = os.environ.get("WORKBUDDY_AUTH_FILE")
-    if override:
-        # 环境变量优先，但文件不存在时单独报告，不给无关建议
-        return (override if os.path.exists(override) else None), [override]
+    explicit = None
+    if edition is not None:
+        explicit = parse_edition(edition)
+    elif _EDITION_PINNED:
+        # 运行上下文（--edition / 计划任务 / 控制台调用）已固定版次，优先于
+        # 环境变量，只找该版凭据，避免 AI 版任务被 WORKBUDDY_EDITION 串版。
+        explicit = _EDITION
+    elif os.environ.get("WORKBUDDY_EDITION"):
+        explicit = parse_edition(os.environ["WORKBUDDY_EDITION"])
+
     home = os.path.expanduser("~")
     local = os.environ.get("LOCALAPPDATA") or os.path.join(home, "AppData", "Local")
     xdg_data = os.environ.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share")
     new_auth_dir = os.path.join(home, ".workbuddy", "auth")
+    ai_override = (os.environ.get("WORKBUDDY_AI_AUTH_FILE") or "").strip()
+
+    if explicit == EDITION_AI:
+        override = ai_override
+        if override:
+            return (override if os.path.exists(override) else None), [override]
+        candidates = [
+            os.path.join(new_auth_dir, "workbuddy-desktop-ai.info"),          # 5.13.1+ 桌面端（AI 版）
+            os.path.join(local, AI_AUTH_BASENAME),                            # Windows 桌面端（AI 版，旧位置）
+        ]
+        for c in candidates:
+            if os.path.exists(c):
+                return c, candidates
+        return None, candidates
+
+    if explicit == EDITION_CN:
+        override = (os.environ.get("WORKBUDDY_AUTH_FILE") or "").strip()
+        if override:
+            return (override if os.path.exists(override) else None), [override]
+        candidates = [
+            os.path.join(new_auth_dir, "workbuddy-desktop.info"),             # 5.13.1+ 桌面端（迁移后新位置）
+            os.path.join(local, AUTH_BASENAME),                               # Windows 桌面端（旧位置）
+            os.path.join(local, CLI_AUTH_BASENAME),                           # Windows CodeBuddy CLI / 插件
+            os.path.join(home, "Library", "Application Support", AUTH_BASENAME),  # macOS 桌面端（旧位置）
+            os.path.join(xdg_data, CLI_AUTH_BASENAME),                        # Linux CodeBuddy CLI
+        ]
+        if sys.platform == "linux":
+            candidates.append(os.path.join(xdg_data, AUTH_BASENAME))          # Linux 桌面端（旧位置）
+        candidates.append(os.path.join(home, ".config", AUTH_BASENAME))       # Linux（旧猜测，保留）
+        for c in candidates:
+            if os.path.exists(c):
+                return c, candidates
+        return None, candidates
+
+    override = os.environ.get("WORKBUDDY_AUTH_FILE")
+    if override:
+        # 环境变量优先，但文件不存在时单独报告，不给无关建议
+        return (override if os.path.exists(override) else None), [override]
     candidates = [
         os.path.join(new_auth_dir, "workbuddy-desktop.info"),                 # 5.13.1+ 桌面端（迁移后新位置）
         os.path.join(local, AUTH_BASENAME),                                   # Windows 桌面端（旧位置）
@@ -991,12 +1114,33 @@ class AccountsError(Exception):
         return out
 
 
-def accounts_dir():
-    """账号清单目录：WORKBUDDY_ACCOUNTS_DIR 优先，否则脚本同目录的 accounts/。"""
+def accounts_dir(edition=None):
+    """账号清单目录：按版次隔离，环境变量覆盖优先。
+
+    国内版默认脚本同目录 ``accounts/``（可用 ``WORKBUDDY_ACCOUNTS_DIR`` 覆盖），
+    AI 版默认 ``accounts-ai/``（可用 ``WORKBUDDY_AI_ACCOUNTS_DIR`` 覆盖）。
+    两个版的凭据快照、清单、运行锁与历史互不共享。
+    """
+    if _edition(edition) == EDITION_AI:
+        override = (os.environ.get("WORKBUDDY_AI_ACCOUNTS_DIR") or "").strip()
+        if override:
+            return os.path.abspath(os.path.expanduser(override))
+        return os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            ACCOUNTS_DIRNAME_AI)
     override = (os.environ.get("WORKBUDDY_ACCOUNTS_DIR") or "").strip()
     if override:
         return os.path.abspath(os.path.expanduser(override))
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), ACCOUNTS_DIRNAME)
+
+
+def _log_paths():
+    """返回 (环境变量覆盖路径或空, 默认日志路径)，规则与 emit() 一致。"""
+    folder = os.path.dirname(os.path.abspath(__file__))
+    if _edition() == EDITION_AI:
+        return (os.environ.get("WORKBUDDY_AI_SIGNIN_LOG") or "",
+                os.path.join(folder, "signin-ai.log"))
+    return (os.environ.get("WORKBUDDY_SIGNIN_LOG") or "",
+            os.path.join(folder, "signin.log"))
 
 
 def _registry_path():
@@ -1530,9 +1674,166 @@ def list_accounts():
             "directory": accounts_dir(), "report": report}
 
 
+CHECKIN_HISTORY_NAME = "checkin-history.json"
+CHECKIN_HISTORY_KEEP_DAYS = 120
+
+
+def checkin_history_path():
+    """按版次隔离的本月签到历史文件，与账号清单放在同一目录。"""
+    return os.path.join(accounts_dir(), CHECKIN_HISTORY_NAME)
+
+
+def _empty_checkin_history():
+    return {"version": 1, "accounts": {}}
+
+
+def load_checkin_history():
+    """读取本地签到历史；文件缺失或损坏时返回空结构，不抛错。"""
+    path = checkin_history_path()
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError, UnicodeError):
+        return _empty_checkin_history()
+    if not isinstance(data, dict) or not isinstance(data.get("accounts"), dict):
+        return _empty_checkin_history()
+    return data
+
+
+def _extract_checkin_dates(value, depth=0):
+    """从 status 的套娃响应里找出服务端返回的 checkin_dates 日期集合。"""
+    if depth > 6:
+        return set()
+    if isinstance(value, dict):
+        dates = value.get("checkin_dates")
+        if isinstance(dates, list):
+            found = set()
+            for item in dates:
+                if isinstance(item, str):
+                    match = re.match(r"^(\d{4}-\d{2}-\d{2})", item.strip())
+                    if match:
+                        found.add(match.group(1))
+            if found:
+                return found
+        for child in value.values():
+            found = _extract_checkin_dates(child, depth + 1)
+            if found:
+                return found
+    elif isinstance(value, list):
+        for child in value:
+            found = _extract_checkin_dates(child, depth + 1)
+            if found:
+                return found
+    return set()
+
+
+def _history_account_key(label, session):
+    if label:
+        return label
+    uid = str((session.get("account") or {}).get("uid") or "").strip()
+    # 本地历史不保存原始 UID（与界面 / 凭据汇报保持一致，只落脱敏形式）。
+    return "uid:" + _mask_value(uid) if uid else "current"
+
+
+def _record_checkin_history(label, session, out):
+    """把一次查询/领取的结果并入本月签到历史；永不抛错、不阻断主流程。"""
+    if not isinstance(out, dict):
+        return
+    today = datetime.now().strftime("%Y-%m-%d")
+    at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    result = out.get("result")
+    dates = _extract_checkin_dates(out)
+    day_entry = None
+    if result == "CLAIMED":
+        dates.add(today)
+        day_entry = {"result": "CLAIMED", "credit": as_int(out.get("credit"), 0), "at": at}
+    elif result == "ALREADY":
+        dates.add(today)
+        credit = out.get("today_credit")
+        day_entry = {"result": "ALREADY",
+                     "credit": as_int(credit, 0) if credit is not None else None, "at": at}
+    if not dates and not day_entry:
+        return
+    uid_masked = _mask_value((session.get("account") or {}).get("uid"))
+    key = _history_account_key(label, session)
+    cutoff = (datetime.now() - timedelta(days=CHECKIN_HISTORY_KEEP_DAYS)).strftime("%Y-%m-%d")
+    try:
+        with _registry_lock():
+            history = load_checkin_history()
+            bucket = history["accounts"].setdefault(
+                key, {"name": label or "", "uid": uid_masked, "days": {}})
+            if label:
+                bucket["name"] = label
+            if uid_masked:
+                bucket["uid"] = uid_masked
+            days = bucket.setdefault("days", {})
+            for date in sorted(dates):
+                if date < cutoff:
+                    continue
+                existing = days.get(date)
+                if day_entry and date == today:
+                    days[date] = dict(existing or {}, **day_entry)
+                elif not isinstance(existing, dict) or existing.get("result") not in ("CLAIMED", "ALREADY"):
+                    days[date] = dict(existing or {}, result="CHECKED", at=at)
+            for date in [d for d in days if not isinstance(d, str) or d < cutoff]:
+                days.pop(date, None)
+            bucket["updated_at"] = at
+            _atomic_write(checkin_history_path(),
+                          _dumps(history).encode("utf-8"))
+    except Exception:
+        pass
+
+
+def checkin_history(month=None):
+    """返回指定月份（默认本月）的签到历史：按账号汇总 + 最近明细。"""
+    now = datetime.now()
+    if month is None:
+        month = now.strftime("%Y-%m")
+    month = str(month)
+    if not re.fullmatch(r"\d{4}-\d{2}", month):
+        month = now.strftime("%Y-%m")
+    history = load_checkin_history()
+    accounts = []
+    events = []
+    for key, bucket in history.get("accounts", {}).items():
+        if not isinstance(bucket, dict):
+            continue
+        days = bucket.get("days") if isinstance(bucket.get("days"), dict) else {}
+        month_days = []
+        for date in sorted(days):
+            if not date.startswith(month + "-"):
+                continue
+            item = days[date] if isinstance(days[date], dict) else {}
+            row = {"date": date, "result": item.get("result") or "CHECKED",
+                   "credit": item.get("credit"), "at": item.get("at") or ""}
+            month_days.append(row)
+            events.append(dict(row, account=bucket.get("name") or key,
+                               uid=bucket.get("uid") or ""))
+        accounts.append({
+            "key": key,
+            "name": bucket.get("name") or key,
+            "uid": bucket.get("uid") or "",
+            "days": month_days,
+            "count": len(month_days),
+            "updated_at": bucket.get("updated_at") or "",
+        })
+    accounts.sort(key=lambda item: (-item["count"], item["name"]))
+    events.sort(key=lambda item: (item["date"], item["at"]), reverse=True)
+    return {"month": month, "accounts": accounts, "events": events[:120],
+            "directory": accounts_dir()}
+
+
 def _missing_auth_error():
     """凭据完全找不到时的 NO_AUTH；保留"环境变量指错了"这个更有用的诊断。"""
-    _, looked_in = find_auth_file()
+    _, looked_in = find_auth_file(_edition())
+    if _edition() == EDITION_AI:
+        override = (os.environ.get("WORKBUDDY_AI_AUTH_FILE") or "").strip()
+        if override:
+            report = "WORKBUDDY_AI_AUTH_FILE 指向的文件不存在：%s" % override
+        else:
+            report = ("未找到 WorkBuddy AI 版登录凭据。请先在本机登录 WorkBuddy AI 版桌面端；"
+                      "或设置环境变量 WORKBUDDY_AI_AUTH_FILE 指向 workbuddy-desktop-ai.info。")
+        return AccountsError("NO_AUTH", report, looked_in=looked_in)
     override = os.environ.get("WORKBUDDY_AUTH_FILE")
     if override:
         report = "WORKBUDDY_AUTH_FILE 指向的文件不存在：%s" % override
@@ -2101,9 +2402,9 @@ def emit(out, action):
             pass  # stdout 不可用（编码/管道问题）时退到日志，至少不把结果丢掉
 
     line = "[%s] %s\n" % (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), payload)
-    default_log = os.path.join(os.path.dirname(os.path.abspath(__file__)), "signin.log")
+    override, default_log = _log_paths()
     # 自定义路径不可写时回退到脚本同目录，避免无窗口运行下结果彻底丢失
-    for path in (os.environ.get("WORKBUDDY_SIGNIN_LOG") or default_log, default_log):
+    for path in (override or default_log, default_log):
         try:
             with open(path, "a", encoding="utf-8") as lf:
                 lf.write(line)
@@ -2149,7 +2450,7 @@ def _already_report(status, via=None):
         inner.append("累计 %s 积分" % fmt_credit(total_credits))
     prefix = via or "今日已签过"
     report = "%s（%s）" % (prefix, "，".join(inner)) if inner else prefix
-    return {
+    out = {
         "result": "ALREADY",
         "report": report,
         "today_credit": today_credit,
@@ -2158,6 +2459,10 @@ def _already_report(status, via=None):
         "is_streak_day": is_streak_day,
         "next_streak_day": next_streak_day,
     }
+    dates = dig(status, "checkin_dates")
+    if isinstance(dates, list) and dates:
+        out["checkin_dates"] = dates
+    return out
 
 
 def _task_progress_done(task):
@@ -3015,7 +3320,7 @@ def run_auto(headers, endpoint):
         streak = "（连续 %s 天%s）" % (streak_days, cum) if streak_days is not None else (
             "（%s）" % cum.lstrip("，") if cum else "")
         report = "成功领取 %s 积分%s%s" % (fmt_credit(credit), bonus, streak)
-        return 0, {
+        out = {
             "result": "CLAIMED",
             "report": report,
             "credit": credit,
@@ -3024,6 +3329,10 @@ def run_auto(headers, endpoint):
             "is_streak_day": is_streak_day,
             "next_streak_day": next_streak_day,
         }
+        dates = dig(fresh, "checkin_dates")
+        if isinstance(dates, list) and dates:
+            out["checkin_dates"] = dates
+        return 0, out
 
     if isinstance(cbody, dict) and ("code" in cbody or "msg" in cbody):
         msg = cbody.get("msg") or ("code %s" % cbody.get("code"))
@@ -3109,24 +3418,25 @@ RUN_LOCK_ACTIONS = ROTATION_ACTIONS + ("claim", "all")
 def _help_output():
     return {"result": "HELP", "usage": [
         "signin.py [auto|silent|growth|silent-poll|silent-growth|doctor|status|claim|all] "
-        "[--account <账号名|current>]",
-        "signin.py bind <账号名> [--from <凭据文件>] [--force]",
-        "signin.py accounts",
-        "signin.py use <账号名>",
-        "signin.py unbind <账号名>",
+        "[--account <账号名|current>] [--edition cn|ai]",
+        "signin.py bind <账号名> [--from <凭据文件>] [--force] [--edition cn|ai]",
+        "signin.py accounts [--edition cn|ai]",
+        "signin.py use <账号名> [--edition cn|ai]",
+        "signin.py unbind <账号名> [--edition cn|ai]",
     ], "report": "绑定多个账号后，auto/silent/growth/轮询会依次跑完全部账号；"
-                 "每个账号的凭据在 bind 时快照，重新登录后执行 bind <名字> --force 更新"}
+                 "每个账号的凭据在 bind 时快照，重新登录后执行 bind <名字> --force 更新；"
+                 "--edition ai（或 WORKBUDDY_EDITION=ai）使用独立的 AI 版账号目录与日志"}
 
 
 def _parse_argv(argv):
-    """把命令行拆成 (action, account, source, force)。
+    """把命令行拆成 (action, account, source, force, edition)。
 
     支持两种写法：`signin.py auto --account work` 与 `signin.py --account work auto`；
     bind/use/unbind 的账号名也可以直接跟在命令后面。参数出错抛 ValueError，
     由 main() 统一变成一条 ERROR 汇报（silent 模式同样落盘）。
     """
     args = list(argv)
-    account = source = None
+    account = source = edition = None
     force = False
     positional = []
     index = 0
@@ -3146,10 +3456,19 @@ def _parse_argv(argv):
             source = args[index]
         elif arg.startswith("--from="):
             source = arg.split("=", 1)[1]
+        elif arg == "--edition":
+            index += 1
+            if index >= len(args):
+                raise ValueError("--edition 需要 cn 或 ai")
+            edition = args[index]
+        elif arg.startswith("--edition="):
+            edition = arg.split("=", 1)[1]
         elif arg == "--force":
             force = True
         elif arg in ("-h", "--help", "help"):
-            return "help", None, None, False
+            if edition is not None:
+                edition = parse_edition(edition)
+            return "help", None, None, False, edition
         elif arg.startswith("-"):
             raise ValueError("未知参数：%s" % arg)
         else:
@@ -3173,20 +3492,22 @@ def _parse_argv(argv):
         raise ValueError("--force 只用于 bind")
     if source is not None and action != "bind":
         raise ValueError("--from 只用于 bind")
-    return action, name, source, force
+    if edition is not None:
+        edition = parse_edition(edition)
+    return action, name, source, force, edition
 
 
 def main(argv=None):
     """薄壳：只负责取命令 + 兜住一切异常，保证 silent 模式下结果必定落盘。"""
     args = list(sys.argv[1:] if argv is None else argv)
     try:
-        action, account, source, force = _parse_argv(args)
+        action, account, source, force, edition = _parse_argv(args)
     except ValueError as e:
         emit({"result": "ERROR", "report": "命令行参数无效：%s" % e, "needs_attention": True},
              args[0] if args else "auto")
         return 2
     try:
-        return _run(action, account, source, force)
+        return _run(action, account, source, force, edition=edition)
     except AuthError as e:
         emit(e.output(), action)
         return 1
@@ -3200,6 +3521,42 @@ def main(argv=None):
         return 2
 
 
+def _guess_edition():
+    """未显式指定版次时，从已绑定账号清单 / 历史登录凭据推断版次。
+
+    旧的 ``signin.py silent`` 调用不带 ``--edition``：只登录了 AI 版的机器应
+    自动落到 AI 版目录与日志；两边都有清单时保持国内版优先。
+    """
+    env = os.environ.get("WORKBUDDY_EDITION")
+    if env:
+        return parse_edition(env)
+    cn_registry = os.path.join(accounts_dir(EDITION_CN), ACCOUNTS_REGISTRY_NAME)
+    ai_registry = os.path.join(accounts_dir(EDITION_AI), ACCOUNTS_REGISTRY_NAME)
+    if os.path.exists(ai_registry) and not os.path.exists(cn_registry):
+        return EDITION_AI
+    if (os.environ.get("WORKBUDDY_AI_AUTH_FILE")
+            and not os.environ.get("WORKBUDDY_AUTH_FILE")):
+        return EDITION_AI
+    try:
+        path, _looked = find_auth_file()
+    except Exception:
+        path = None
+    if path:
+        try:
+            session = load_session(path)
+            if _session_edition(session) == EDITION_AI:
+                return EDITION_AI
+        except Exception:
+            pass
+        if "workbuddy-desktop-ai.info" in path.replace("\\", "/").casefold():
+            return EDITION_AI
+    return EDITION_CN
+
+
+def _idle_kind():
+    return "workbuddy-ai" if _edition() == EDITION_AI else "workbuddy"
+
+
 def _idle_skip(action):
     """空闲触发 + 最近刚跑过 → 直接返回。
 
@@ -3209,8 +3566,9 @@ def _idle_skip(action):
     if idle_trigger is None or action not in IDLE_ACTIONS:
         return False
     try:
-        if idle_trigger.should_skip("workbuddy"):
-            idle_trigger.log("WorkBuddy 空闲补跑：刚跑过（冷却中），跳过")
+        kind = _idle_kind()
+        if idle_trigger.should_skip(kind):
+            idle_trigger.log("%s 空闲补跑：刚跑过（冷却中），跳过" % edition_label())
             return True
     except Exception:
         pass
@@ -3222,28 +3580,31 @@ def _record_idle(action, code):
     if idle_trigger is None or action not in RECORD_ACTIONS:
         return
     try:
-        idle_trigger.record("workbuddy", code == 0)
+        idle_trigger.record(_idle_kind(), code == 0)
     except Exception:
         pass
 
 
-def _run(action, account=None, source=None, force=False):
+def _run(action, account=None, source=None, force=False, edition=None):
     """公开入口：空闲补跑去重 + 记录结果，实际流程在 _run_action()。"""
     # auto-all / silent-all 是显式写法，语义与绑定多账号后的 auto / silent 相同。
     if action in ("auto-all", "silent-all"):
         action = "silent" if action == "silent-all" else "auto"
-    if _idle_skip(action):
-        return 0
-    try:
-        code, ran = _run_action(action, account, source, force)
-    except BaseException:
-        # 异常也是失败，下一次空闲补跑应该继续尝试
-        _record_idle(action, 1)
-        raise
-    # 等锁超时被跳过不算一次真实执行，不能记进空闲补跑冷却。
-    if ran:
-        _record_idle(action, code)
-    return code
+    if edition is None:
+        edition = _guess_edition()
+    with edition_scope(edition):
+        if _idle_skip(action):
+            return 0
+        try:
+            code, ran = _run_action(action, account, source, force)
+        except BaseException:
+            # 异常也是失败，下一次空闲补跑应该继续尝试
+            _record_idle(action, 1)
+            raise
+        # 等锁超时被跳过不算一次真实执行，不能记进空闲补跑冷却。
+        if ran:
+            _record_idle(action, code)
+        return code
 
 
 def _run_action(action, name=None, source=None, force=False):
@@ -3400,6 +3761,10 @@ def _run_one_account(action, auth_file, label=None, entry=None):
     # 只有具名账号（绑定过的）才带 uid 提示：没绑账号时输出与原来保持一致。
     out_entry = {"uid_hint": _uid_hint(session["account"].get("uid"))} if label else {}
     code, out, quiet, steps = _dispatch(action, headers, endpoint)
+    try:
+        _record_checkin_history(label, session, out)
+    except Exception:
+        pass
     if isinstance(out, dict):
         out = dict(out_entry, **out)
         if entry and (
