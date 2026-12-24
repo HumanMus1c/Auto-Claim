@@ -5411,18 +5411,27 @@ function renderWbaiAccounts(data) {
     }
     card.appendChild(meta);
 
-    if (!account.local) {
-      const actions = document.createElement('div');
-      actions.className = 'ta-actions';
-      if (!account.active) {
-        actions.appendChild(wbaiAccountButton('use', account.name, '设为主号',
-          '切换主号，用于「刷新状态」与日历默认展示'));
-      }
-      actions.appendChild(wbaiAccountButton('unbind', account.name, '解绑',
-        '从本机 AI 版账号清单移除该账号及其凭据副本（需要二次确认）',
-        'danger', false, '确认解绑？'));
-      card.appendChild(actions);
+    const actions = document.createElement('div');
+    actions.className = 'ta-actions';
+    const claimLabel = checked ? '已签到' : '签到';
+    actions.appendChild(wbaiAccountButton('claim', account.name, claimLabel,
+      checked ? '今日已签到，无需重复领取'
+        : '领取' + (account.local ? '本机 AI 版登录态账号' : '该账号')
+          + '的今日 WorkBuddy AI 版签到积分（真实写操作，需二次确认）',
+      '', checked, '确认签到？'));
+    actions.appendChild(wbaiAccountButton('refresh', account.name, '刷新',
+      account.local
+        ? '重新读取 WorkBuddy AI 版本机登录态与签到状态'
+        : '重新读取该账号凭据并查询签到状态'));
+    actions.appendChild(wbaiAccountButton('status', account.name, '查询签到',
+      account.local
+        ? '只重新查询 WorkBuddy AI 版本机登录态签到状态'
+        : '只重新查询该账号的 WorkBuddy AI 版签到状态'));
+    if (!account.local && !account.active) {
+      actions.appendChild(wbaiAccountButton('use', account.name, '设为主号',
+        '切换主号，用于「刷新状态」与日历默认展示'));
     }
+    card.appendChild(actions);
     box.appendChild(card);
   });
 }
@@ -5745,7 +5754,13 @@ function setWbaiBusy(on, label) {
     if (btn) btn.disabled = !available || on;
   });
   document.querySelectorAll('#wbaiAccounts [data-wbai-action]').forEach((b) => {
-    b.disabled = on;
+    if (on || !available) {
+      b.disabled = true;
+      return;
+    }
+    const action = b.dataset.wbaiAction;
+    const account = wbaiAccountByName(b.dataset.wbaiName);
+    b.disabled = action === 'claim' && wbaiIsChecked(account, wbaiToday());
   });
   if (on) {
     wbaiSetDot('busy', WBAI_BUSY_LABEL || 'WorkBuddy AI 版任务正在执行',
@@ -5792,18 +5807,23 @@ function wbaiAction(action) {
   wbaiRun(action === 'growth' ? 'growth' : 'auto');
 }
 
-function wbaiRun(action) {
+function wbaiRun(action, account) {
   if (WBAI_BUSY) return;
   const labels = {
     status: '正在刷新状态',
     claim: '正在签到',
     auto: '正在签到',
     growth: '正在领取成长中心',
+    refresh: '正在刷新账号',
   };
   const label = labels[action] || action;
   setWbaiBusy(true, label);
   appendWbaiLog(label + '…', 'cmd');
-  return call('workbuddy_ai_run', action)
+  const target = typeof account === 'string' ? account.trim() : '';
+  const request = target
+    ? call('workbuddy_ai_run', action, target)
+    : call('workbuddy_ai_run', action);
+  return request
     .then((r) => {
       if (r && r.ok === false) {
         setWbaiBusy(false);
@@ -5858,39 +5878,49 @@ function wbaiAccountAction(action, name) {
   const account = wbaiAccountByName(name);
   if (!account) return;
   const displayName = wbaiDisplayName(name, account.uid);
+  const target = account.local ? '' : account.name;
 
-  if (action === 'unbind') {
+  if (action === 'use') {
+    setWbaiBusy(true, '正在切换主号');
+    call('workbuddy_ai_account_action', action, name)
+      .then((r) => {
+        if (r && r.ok) {
+          appendWbaiLog('切换主号「' + displayName + '」：'
+            + (r.report || '操作完成'), 'ok');
+        } else {
+          appendWbaiLog('账号操作失败：'
+            + ((r && (r.error || r.report)) || '未知错误'), 'err');
+        }
+      })
+      .catch((e) => appendWbaiLog('账号操作调用失败：' + e, 'err'))
+      .finally(() => {
+        setWbaiBusy(false);
+        refreshWbai(true);
+      });
+    return;
+  }
+
+  if (action === 'claim') {
+    if (wbaiIsChecked(account, wbaiToday())) return;
     if (!WBAI_ACCOUNT_PENDING
         || WBAI_ACCOUNT_PENDING.action !== action
         || WBAI_ACCOUNT_PENDING.name !== name) {
       WBAI_ACCOUNT_PENDING = { action, name };
       if (WBAI_DATA) renderWbaiAccounts(WBAI_DATA);
-      appendWbaiLog('待确认：再次点击「确认解绑」会从本机清单移除 AI 版账号「'
-        + displayName + '」及其凭据副本', 'warn');
+      appendWbaiLog('待确认：再次点击「确认签到」会真实领取 AI 版账号「'
+        + displayName + '」的今日签到积分', 'warn');
       setTimeout(resetWbaiAccountPending, 8000);
       return;
     }
-    WBAI_ACCOUNT_PENDING = null;
-  } else if (action !== 'use') {
+    resetWbaiAccountPending();
+    appendWbaiLog('已确认签到「' + displayName + '」', 'warn');
+    wbaiRun('claim', target);
     return;
   }
 
-  setWbaiBusy(true, action === 'unbind' ? '正在解绑账号' : '正在切换主号');
-  call('workbuddy_ai_account_action', action, name)
-    .then((r) => {
-      if (r && r.ok) {
-        appendWbaiLog((action === 'unbind' ? '解绑账号「' : '切换主号「')
-          + displayName + '」：' + (r.report || '操作完成'), 'ok');
-      } else {
-        appendWbaiLog('账号操作失败：'
-          + ((r && (r.error || r.report)) || '未知错误'), 'err');
-      }
-    })
-    .catch((e) => appendWbaiLog('账号操作调用失败：' + e, 'err'))
-    .finally(() => {
-      setWbaiBusy(false);
-      refreshWbai(true);
-    });
+  if (action === 'refresh' || action === 'status') {
+    wbaiRun(action, target);
+  }
 }
 
 function onWbaiDone(data) {

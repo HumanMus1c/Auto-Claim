@@ -1231,9 +1231,9 @@ class WorkBuddyAIApiTest(WorkBuddyAITestBase):
 
         def fake_run(action, account=None, source=None, force=False,
                      edition=None):
-            seen.append((action, edition))
+            seen.append((action, edition, account))
             print(json.dumps({"result": "CLAIMED", "edition": edition,
-                              "action": action}))
+                              "action": action, "account": account}))
             return 0
 
         before = sys.stdout
@@ -1241,11 +1241,16 @@ class WorkBuddyAIApiTest(WorkBuddyAITestBase):
             code, stdout, stderr = app.Api._invoke("status")
             code_ai, stdout_ai, stderr_ai = app.Api._invoke(
                 "claim", edition="ai")
-        self.assertEqual(seen, [("status", "cn"), ("claim", "ai")])
+            code_acc, stdout_acc, stderr_acc = app.Api._invoke(
+                "status", edition="ai", account="bob")
+        self.assertEqual(seen, [("status", "cn", None), ("claim", "ai", None),
+                                ("status", "ai", "bob")])
         self.assertEqual((code, stderr), (0, ""))
         self.assertEqual((code_ai, stderr_ai), (0, ""))
+        self.assertEqual((code_acc, stderr_acc), (0, ""))
         self.assertEqual(json.loads(stdout.strip())["edition"], "cn")
         self.assertEqual(json.loads(stdout_ai.strip())["edition"], "ai")
+        self.assertEqual(json.loads(stdout_acc.strip())["account"], "bob")
         self.assertIs(sys.stdout, before)
 
     def test_invoke_restores_streams_on_exceptions_and_system_exit(self):
@@ -1318,12 +1323,13 @@ class WorkBuddyAIApiTest(WorkBuddyAITestBase):
         self.assertEqual(broken["path"], bad)
         self.assertIn("error", broken)
 
-    def test_account_action_manages_accounts_without_bind(self):
+    def test_account_action_manages_accounts_without_bind_or_unbind(self):
         self.assertEqual(self.api.workbuddy_ai_account_action("bogus", "x"),
                          {"ok": False, "error": "未知账号操作：bogus"})
-        rejected = self.api.workbuddy_ai_account_action("bind", " alice ")
-        self.assertEqual(rejected,
-                         {"ok": False, "error": "未知账号操作：bind"})
+        for action in ("bind", "unbind"):
+            rejected = self.api.workbuddy_ai_account_action(action, " alice ")
+            self.assertEqual(rejected,
+                             {"ok": False, "error": "未知账号操作：%s" % action})
         self.assertFalse(os.path.exists(
             os.path.join(self.accounts_ai, signin.ACCOUNTS_REGISTRY_NAME)))
 
@@ -1347,21 +1353,22 @@ class WorkBuddyAIApiTest(WorkBuddyAITestBase):
         self.assertNotIn("bob", used["report"])
 
         unbound = self.api.workbuddy_ai_account_action("unbind", "bob")
-        self.assertTrue(unbound["ok"])
-        self.assertEqual(unbound["result"], "UNBOUND")
-        self.assertEqual(unbound["active"], "alice")
-        self.assertIn("UID ai-user-…", unbound["report"])
-        self.assertNotIn("bob", unbound["report"])
+        self.assertEqual(unbound,
+                         {"ok": False, "error": "未知账号操作：unbind"})
+        with signin.edition_scope("ai"):
+            listed = signin.list_accounts()
+        self.assertEqual(listed["count"], 2)
+        self.assertEqual(listed["active"], "bob")
 
         with open(self.ai_log, "r", encoding="utf-8") as fh:
             ai_lines = [line for line in fh.read().splitlines() if line]
-        self.assertEqual(len(ai_lines), 2)
+        self.assertEqual(len(ai_lines), 1)
         self.assertIn('"result": "ACTIVE"', ai_lines[0])
-        self.assertIn('"result": "UNBOUND"', ai_lines[1])
+        self.assertNotIn("UNBOUND", "\n".join(ai_lines))
         with open(app._log_path(), "r", encoding="utf-8") as fh:
             run_log = fh.read()
         self.assertIn("WorkBuddy AI 账号 use：", run_log)
-        self.assertIn("WorkBuddy AI 账号 unbind：", run_log)
+        self.assertNotIn("WorkBuddy AI 账号 unbind：", run_log)
         self.assertNotIn("WorkBuddy AI 账号 bind：", run_log)
         self.assertFalse(os.path.exists(
             os.path.join(self.accounts_cn, signin.ACCOUNTS_REGISTRY_NAME)))
@@ -1484,11 +1491,22 @@ class WorkBuddyAIApiTest(WorkBuddyAITestBase):
             self.assertEqual(self.api.workbuddy_ai_run("auto"),
                              {"ok": True, "action": "auto"})
         self.assertEqual(started, [[self.api._workbuddy_ai_worker,
-                                    ("auto",), True, "started"]])
+                                    ("auto", None), True, "started"]])
         self.assertTrue(self.api._wbai_busy)
         busy = self.api.workbuddy_ai_run("claim")
         self.assertEqual(busy, {"ok": False,
                                 "error": "WorkBuddy AI 版任务正在执行，请稍后再试"})
+        self.api._wbai_busy = False
+        with mock.patch.object(app.threading, "Thread", FakeThread):
+            self.assertEqual(self.api.workbuddy_ai_run("claim", " bob "),
+                             {"ok": True, "action": "claim"})
+        self.assertEqual(started[-1][1], ("claim", "bob"))
+        self.assertTrue(self.api._wbai_busy)
+        self.api._wbai_busy = False
+        with mock.patch.object(app.threading, "Thread", FakeThread):
+            self.assertEqual(self.api.workbuddy_ai_run("refresh", "alice"),
+                             {"ok": True, "action": "refresh"})
+        self.assertEqual(started[-1][1], ("refresh", "alice"))
         self.api._wbai_busy = False
         self.assertEqual(self.api.workbuddy_ai_run("bogus"),
                          {"ok": False, "error": "未知命令：bogus"})
@@ -1532,6 +1550,88 @@ class WorkBuddyAIApiTest(WorkBuddyAITestBase):
             log_text = fh.read()
         self.assertIn('"result": "CLAIMED"', log_text)
         self.assertIn("[stderr] warn line", log_text)
+
+    def test_worker_passes_account_and_refresh_runs_doctor_then_status(self):
+        pushes = []
+
+        def push(kind, payload):
+            pushes.append((kind, payload))
+
+        claim_payload = {"result": "CLAIMED", "report": "签到成功",
+                         "account": "alt", "credit": 20}
+        follow_status = {"result": "ALREADY", "today_checked_in": True,
+                         "today_credit": 20, "report": "今日已签到"}
+        claim_calls = []
+
+        def fake_claim(action, edition=None, account=None):
+            claim_calls.append((action, edition, account))
+            if action == "claim":
+                return 0, json.dumps(claim_payload), ""
+            return 0, json.dumps(follow_status), ""
+
+        self.api._wbai_busy = True
+        with mock.patch.object(self.api, "_invoke",
+                               side_effect=fake_claim), \
+             mock.patch.object(self.api, "_push", side_effect=push):
+            self.api._workbuddy_ai_worker("claim", "alt")
+        self.assertEqual(claim_calls, [("claim", "ai", "alt"),
+                                       ("status", "ai", "alt")])
+        lines = [payload for kind, payload in pushes
+                 if kind == "wbai_log" and isinstance(payload, str)]
+        self.assertTrue(any("签到成功" in line for line in lines))
+        self.assertTrue(any("ALREADY" in line for line in lines))
+        event = [payload for kind, payload in pushes if kind == "wbai_done"][0]
+        self.assertEqual(event["action"], "claim")
+        self.assertEqual(event["exit"], 0)
+        self.assertEqual(event["payload"], claim_payload)
+
+        pushes.clear()
+        doctor_payload = {"result": "AUTH_READY", "credential_format": "plaintext",
+                          "report": "凭据可用"}
+        status_payload = {"result": "ALREADY", "today_checked_in": True,
+                          "today_credit": 20, "report": "今日已签到"}
+        calls = []
+
+        def fake_invoke(action, edition=None, account=None):
+            calls.append((action, edition, account))
+            if action == "doctor":
+                return 0, json.dumps(doctor_payload), ""
+            return 0, json.dumps(status_payload), ""
+
+        self.api._wbai_busy = True
+        with mock.patch.object(self.api, "_invoke", side_effect=fake_invoke), \
+             mock.patch.object(self.api, "_push", side_effect=push):
+            self.api._workbuddy_ai_worker("refresh", "main")
+        self.assertEqual(calls, [("doctor", "ai", "main"),
+                                 ("status", "ai", "main")])
+        lines = [payload for kind, payload in pushes
+                 if kind == "wbai_log" and isinstance(payload, str)]
+        self.assertTrue(any("AUTH_READY" in line for line in lines))
+        self.assertTrue(any("ALREADY" in line for line in lines))
+        event = [payload for kind, payload in pushes if kind == "wbai_done"][0]
+        self.assertEqual(event["action"], "refresh")
+        self.assertEqual(event["exit"], 0)
+        self.assertEqual(event["payload"], status_payload)
+        with open(self.ai_log, "r", encoding="utf-8") as fh:
+            ai_log = fh.read().splitlines()
+        self.assertTrue(any('"AUTH_READY"' in line for line in ai_log))
+        self.assertTrue(any('"ALREADY"' in line for line in ai_log))
+
+        # 本机兜底 / 全局动作不传 account，保持旧调用形式
+        pushes.clear()
+        calls.clear()
+
+        def fake_invoke_no_account(action, edition=None, **kwargs):
+            calls.append((action, edition, kwargs))
+            return 0, json.dumps({"result": "OK"}), ""
+
+        self.api._wbai_busy = True
+        with mock.patch.object(self.api, "_invoke",
+                               side_effect=fake_invoke_no_account), \
+             mock.patch.object(self.api, "_push", side_effect=push):
+            self.api._workbuddy_ai_worker("refresh")
+        self.assertEqual(calls, [("doctor", "ai", {}),
+                                 ("status", "ai", {})])
 
     def test_worker_empty_payload_and_exception(self):
         pushes = []

@@ -1656,13 +1656,14 @@ class Api:
         self._window = window_id
 
     @staticmethod
-    def _invoke(action, edition=None):
+    def _invoke(action, edition=None, account=None):
         """在当前进程里跑 signin.py 的 _run()，捕获它打印的 JSON。
 
         signin.py 的输出约定是「向 stdout 打一行 JSON」，emit() 内部就是
         print(payload)。这里把 stdout 临时换成 StringIO 即可拿到，
         不必改上游一行代码。edition 缺省固定为国内版（--service / 控制台
         国内版链路不会漂移到 AI 版），edition="ai" 时按 AI 版凭据目录/日志运行。
+        account 可指定多账号清单里的账号名；缺省沿用账号选择规则。
         """
         try:
             signin = _load_signin()
@@ -1681,12 +1682,15 @@ class Api:
                            "sys.path 前 3 项：%s" % (where, sys.path[:3]))
 
         edition = edition or "cn"
+        kwargs = {"edition": edition}
+        if account is not None:
+            kwargs["account"] = account
         buf = io.StringIO()
         stdout, stderr = sys.stdout, sys.stderr
         sys.stdout = sys.stderr = buf
         try:
             with _SIGNIN_LOCK:
-                code = signin._run(action, edition=edition)
+                code = signin._run(action, **kwargs)
         except SystemExit as exc:                 # _run 不该 exit，兜一下
             code = exc.code if isinstance(exc.code, int) else 1
         except Exception as exc:
@@ -2209,40 +2213,66 @@ class Api:
             return {"ok": False,
                     "error": "%s: %s" % (type(exc).__name__, exc)}
 
-    def workbuddy_ai_run(self, action):
-        """异步执行 AI 版命令（status / claim / auto / growth）。"""
+    def workbuddy_ai_run(self, action, account=None):
+        """异步执行 AI 版命令（status / claim / auto / growth / refresh）。
+
+        status / claim / refresh 可传 account 指定账号（卡片级操作）；
+        auto / growth 仍按账号清单轮转，忽略 account。
+        """
         if not os.path.isfile(SIGNIN):
             return {"ok": False, "error": "未找到 signin.py"}
-        if action not in ("status", "claim", "auto", "growth"):
+        if action not in ("status", "claim", "auto", "growth", "refresh"):
             return {"ok": False, "error": "未知命令：%s" % action}
+        target = ""
+        if action in ("status", "claim", "refresh") and account is not None:
+            target = str(account).strip()
         with self._wbai_state_lock:
             if self._wbai_busy:
                 return {"ok": False, "error": "WorkBuddy AI 版任务正在执行，请稍后再试"}
             self._wbai_busy = True
-        threading.Thread(target=self._workbuddy_ai_worker, args=(action,),
-                         daemon=True).start()
+        threading.Thread(target=self._workbuddy_ai_worker,
+                         args=(action, target or None), daemon=True).start()
         return {"ok": True, "action": action}
 
-    def _workbuddy_ai_worker(self, action):
+    def _workbuddy_ai_worker(self, action, account=None):
         labels = {"status": "刷新监控", "claim": "签到",
-                  "auto": "签到 + 成长中心", "growth": "成长中心"}
+                  "auto": "签到 + 成长中心", "growth": "成长中心",
+                  "refresh": "刷新账号"}
         event = {"action": action, "exit": 2, "payload": None}
         try:
             stamp = time.strftime("%H:%M:%S")
             self._push("wbai_log", "[%s] %s" % (stamp, labels.get(action, action)))
-            code, stdout, stderr = self._invoke(action, edition="ai")
-            parsed = self._parse_payload(stdout)
-            if parsed is not None:
-                for item in self._summarize(parsed):
-                    self._push("wbai_log", item)
-                _append_ai_log(parsed)
+
+            def run_phase(phase):
+                kwargs = {"edition": "ai"}
+                if account:
+                    kwargs["account"] = account
+                code, stdout, stderr = self._invoke(phase, **kwargs)
+                parsed = self._parse_payload(stdout)
+                if parsed is not None:
+                    for item in self._summarize(parsed):
+                        self._push("wbai_log", item)
+                    _append_ai_log(parsed)
+                else:
+                    for raw in stdout.splitlines():
+                        self._push("wbai_log", raw)
+                if stderr:
+                    for line in stderr.splitlines():
+                        self._push("wbai_log", "[stderr] " + line)
+                        _append_ai_log_line("[stderr] " + line)
+                return code, parsed
+
+            if action == "refresh":
+                # 与国内版账号卡片「刷新」一致：先体检凭据，再查询签到状态。
+                run_phase("doctor")
+                code, parsed = run_phase("status")
+            elif action == "claim":
+                # 与国内版账号卡片「签到」一致：领取后补查签到状态，让卡片与
+                # 本月历史立即刷新；事件主结果仍保留领取阶段，查询失败不覆盖它。
+                code, parsed = run_phase("claim")
+                run_phase("status")
             else:
-                for raw in stdout.splitlines():
-                    self._push("wbai_log", raw)
-            if stderr:
-                for line in stderr.splitlines():
-                    self._push("wbai_log", "[stderr] " + line)
-                    _append_ai_log_line("[stderr] " + line)
+                code, parsed = run_phase(action)
             self._push("wbai_log", "[%s] exit=%s" % (time.strftime("%H:%M:%S"), code))
             event = {"action": action, "exit": code, "payload": parsed}
         except Exception as exc:
@@ -2258,8 +2288,8 @@ class Api:
             self._push("wbai_done", event)
 
     def workbuddy_ai_account_action(self, action, name=None):
-        """AI 版多账号管理：use / unbind / accounts（不提供手动绑定/备注名）。"""
-        if action not in ("use", "unbind", "accounts"):
+        """AI 版多账号管理：use / accounts（不提供绑定/解绑/备注名）。"""
+        if action not in ("use", "accounts"):
             return {"ok": False, "error": "未知账号操作：%s" % action}
         if not os.path.isfile(SIGNIN):
             return {"ok": False, "error": "未找到 signin.py"}
@@ -2272,29 +2302,17 @@ class Api:
                 with signin.edition_scope("ai"):
                     if action == "accounts":
                         result = dict(signin.list_accounts(), result="ACCOUNTS")
-                    elif action == "use":
+                    else:
                         result = dict(signin.use_account(name), result="ACTIVE")
                         hint = result.get("uid") or ""
                         result["report"] = ("已切换主账号（UID %s）" % hint
                                             if hint else "已切换主账号")
-                    else:
-                        registry = signin.load_registry()
-                        entry = next((item for item in registry["accounts"]
-                                      if item.get("name") == name), None)
-                        hint = (signin._uid_hint(entry.get("uid") or "")
-                                if entry else "")
-                        result = dict(signin.unbind_account(name), result="UNBOUND")
-                        result["report"] = (
-                            "已解绑本机 AI 版账号"
-                            + (("（UID %s）" % hint) if hint else "")
-                            + "，还剩 %d 个账号"
-                            % len(signin.list_accounts().get("accounts", [])))
         except Exception as exc:
             report = getattr(exc, "report", None) or "%s: %s" % (
                 type(exc).__name__, exc)
             result = {"ok": False, "error": report,
                       "result": getattr(exc, "result", "ERROR")}
-        if result.get("result") in ("ACTIVE", "UNBOUND", "ACCOUNTS"):
+        if result.get("result") in ("ACTIVE", "ACCOUNTS"):
             result.setdefault("ok", True)
             if result.get("result") != "ACCOUNTS":
                 _append_ai_log({"result": result.get("result"),

@@ -946,6 +946,10 @@ function testWbaiStaticMarkup() {
     .forEach((name) => {
       assert.ok(!js.includes(name), 'AI 版脚本不应保留绑定逻辑 ' + name);
     });
+  assert.ok(!aiPage.includes('解绑'), 'AI 版页面不应再出现解绑操作');
+  assert.ok(!js.includes("wbaiAccountButton('unbind'"),
+    'AI 版脚本不应再渲染解绑按钮');
+  assert.ok(!js.includes('确认解绑'), 'AI 版脚本不应再保留解绑确认逻辑');
 }
 
 function testWbaiPageRouting() {
@@ -1300,31 +1304,100 @@ function testWbaiConfirmButtons() {
 
 async function testWbaiAccountActions() {
   let h = boot();
+  const { today } = localDateParts();
+  const data = sampleWbaiData();
+  data.accounts[0].days = [{ date: today, result: 'CLAIMED', credit: 30 }];
+  h.context.renderWbai(data);
+  const actionsOf = (name) => findAll(h.el('wbaiAccounts'), (n) =>
+    n.dataset && n.dataset.wbaiAction && n.dataset.wbaiName === name);
+  const mainBtns = actionsOf('main');
+  assert.deepStrictEqual(mainBtns.map((b) => b.dataset.wbaiAction),
+    ['claim', 'refresh', 'status'], '主号卡片操作应与国内版对齐');
+  assert.deepStrictEqual(mainBtns.map((b) => b.textContent),
+    ['已签到', '刷新', '查询签到']);
+  assert.strictEqual(mainBtns[0].disabled, true, '已签到按钮应禁用');
+  const altBtns = actionsOf('alt');
+  assert.deepStrictEqual(altBtns.map((b) => b.dataset.wbaiAction),
+    ['claim', 'refresh', 'status', 'use']);
+  assert.strictEqual(altBtns[0].textContent, '签到');
+  assert.strictEqual(altBtns[0].disabled, false);
+  assert.ok(!nodeText(h.el('wbaiAccounts')).includes('解绑'));
+  assert.ok(!findAll(h.el('wbaiAccounts'), (n) =>
+    n.dataset && n.dataset.wbaiAction === 'unbind').length);
+
+  // 签到沿用国内版二次确认，并指定被点击的账号
+  h = boot();
   h.context.renderWbai(sampleWbaiData());
-  const calls = [];
+  const runCalls = [];
   const logBox = h.el('wbaiLog');
   h.api.workbuddy_ai_monitor = () => new Promise(() => {});
-  h.api.workbuddy_ai_account_action = (action, name) => {
-    calls.push([action, name]);
-    return Promise.resolve({ ok: true, report: action === 'unbind' ? '已移除' : '已切换' });
+  h.api.workbuddy_ai_run = (...args) => {
+    runCalls.push(args);
+    return Promise.resolve({ ok: true });
   };
-
-  let btn = findAll(h.el('wbaiAccounts'), (n) =>
-    n.dataset.wbaiAction === 'unbind' && n.dataset.wbaiName === 'main')[0];
-  assert.ok(btn, '主号应渲染解绑按钮');
-  click(h, btn);
+  const findAction = (name, action) => findAll(h.el('wbaiAccounts'), (n) =>
+    n.dataset && n.dataset.wbaiAction === action
+    && n.dataset.wbaiName === name)[0];
+  let claim = findAction('alt', 'claim');
+  click(h, claim);
   await flush(2);
-  assert.strictEqual(calls.length, 0, '解绑首次点击只进入确认态');
-  btn = findAll(h.el('wbaiAccounts'), (n) =>
-    n.dataset.wbaiAction === 'unbind' && n.dataset.wbaiName === 'main')[0];
-  assert.strictEqual(btn.textContent, '确认解绑？');
-  assert.ok(btn.classList.contains('confirm'));
+  assert.strictEqual(runCalls.length, 0, '签到首次点击只进入确认态');
   assert.ok(Array.from(h.timers.values()).some((t) => t.delay === 8000));
-  assert.ok(nodeText(logBox).includes('待确认：再次点击「确认解绑」'));
-  click(h, btn);
-  assert.deepStrictEqual(calls, [['unbind', 'main']]);
+  assert.ok(nodeText(logBox).includes('待确认：再次点击「确认签到」'));
+  claim = findAction('alt', 'claim');
+  assert.strictEqual(claim.textContent, '确认签到？');
+  assert.ok(claim.classList.contains('confirm'));
+  click(h, claim);
+  assert.deepStrictEqual(runCalls, [['claim', 'alt']]);
   await flush();
-  assert.ok(nodeText(logBox).includes('解绑账号「main」：已移除'));
+  assert.ok(nodeText(logBox).includes('正在签到…'));
+
+  // 卡片刷新 / 查询签到分别执行 doctor+status 与 status
+  h = boot();
+  h.context.renderWbai(sampleWbaiData());
+  const refreshCalls = [];
+  h.api.workbuddy_ai_monitor = () => new Promise(() => {});
+  h.api.workbuddy_ai_run = (...args) => {
+    refreshCalls.push(args);
+    return new Promise(() => {});
+  };
+  click(h, findAction('main', 'refresh'));
+  assert.deepStrictEqual(refreshCalls, [['refresh', 'main']]);
+
+  h = boot();
+  h.context.renderWbai(sampleWbaiData());
+  const statusCalls = [];
+  h.api.workbuddy_ai_monitor = () => new Promise(() => {});
+  h.api.workbuddy_ai_run = (...args) => {
+    statusCalls.push(args);
+    return new Promise(() => {});
+  };
+  click(h, findAction('main', 'status'));
+  assert.deepStrictEqual(statusCalls, [['status', 'main']]);
+
+  // 本机兜底账号没有清单名，显式按客户端当前登录态执行
+  h = boot();
+  const localKey = 'uid:12***';
+  h.context.renderWbai({
+    ok: true, today, active: localKey,
+    accounts: [{
+      name: localKey, uid: '12***', active: true, local: true,
+      credential_exists: true, days: [],
+    }],
+    history: { month: today.slice(0, 7), accounts: [], events: [] },
+    local: { found: true, region_label: 'AI 版', uid_masked: '12***' },
+    log: { lines: [], at: '' },
+    desktop: { installed: true, running: false },
+  });
+  const localCalls = [];
+  h.api.workbuddy_ai_monitor = () => new Promise(() => {});
+  h.api.workbuddy_ai_run = (...args) => {
+    localCalls.push(args);
+    return new Promise(() => {});
+  };
+  click(h, findAction(localKey, 'status'));
+  assert.deepStrictEqual(localCalls, [['status']],
+    '本机卡片不应把内部兜底名传给后台');
 
   h = boot();
   h.context.renderWbai(sampleWbaiData());
@@ -1334,8 +1407,7 @@ async function testWbaiAccountActions() {
     useCalls.push([action, name]);
     return Promise.resolve({ ok: true, report: '已设为主号' });
   };
-  const useBtn = findAll(h.el('wbaiAccounts'), (n) =>
-    n.dataset.wbaiAction === 'use' && n.dataset.wbaiName === 'alt')[0];
+  const useBtn = findAction('alt', 'use');
   assert.ok(useBtn, '非主号应渲染设为主号按钮');
   click(h, useBtn);
   assert.deepStrictEqual(useCalls, [['use', 'alt']], '设为主号无需二次确认');
@@ -1346,12 +1418,17 @@ async function testWbaiAccountActions() {
   h = boot();
   h.context.renderWbai(sampleWbaiData());
   const invalidCalls = [];
+  h.api.workbuddy_ai_run = (...args) => {
+    invalidCalls.push(['run', ...args]);
+    return Promise.resolve({ ok: true });
+  };
   h.api.workbuddy_ai_account_action = (...args) => {
-    invalidCalls.push(args);
+    invalidCalls.push(['account', ...args]);
     return Promise.resolve({ ok: true });
   };
   h.context.wbaiAccountAction('bogus', 'main');
   h.context.wbaiAccountAction('bind', 'main');
+  h.context.wbaiAccountAction('unbind', 'main');
   h.context.wbaiAccountAction('use', 'ghost');
   h.context.wbaiAccountAction('use', '');
   assert.deepStrictEqual(invalidCalls, []);
@@ -1598,9 +1675,15 @@ function testWbaiUnboundLocalAccountCard() {
   assert.ok(text.includes('本机登录'));
   assert.ok(!text.includes('未绑定'));
   assert.ok(!text.includes('尚未绑定账号'));
-  assert.strictEqual(findAll(h.el('wbaiAccounts'), (n) =>
-    n.dataset && n.dataset.wbaiAction).length, 0,
-    '只读本机卡片不应出现解绑/设为主号按钮');
+  const localActionBtns = findAll(h.el('wbaiAccounts'), (n) =>
+    n.dataset && n.dataset.wbaiAction);
+  assert.deepStrictEqual(localActionBtns.map((b) => b.dataset.wbaiAction),
+    ['claim', 'refresh', 'status'],
+    '本机卡片也应按国内版提供签到/刷新/查询签到，不再出现解绑/设为主号');
+  assert.deepStrictEqual(localActionBtns.map((b) => b.textContent),
+    ['已签到', '刷新', '查询签到']);
+  assert.ok(!localActionBtns.some((b) =>
+    b.dataset.wbaiAction === 'unbind' || b.dataset.wbaiAction === 'use'));
   assert.strictEqual(h.el('wbaAccounts').textContent, '1');
   assert.strictEqual(h.el('wbaAccountsHint').textContent, '本机登录态');
   assert.strictEqual(h.wbaiDds[4].textContent, '客户端当前登录');
@@ -1860,8 +1943,8 @@ const tests = [
   ['AI 版侧边栏多账号状态', testWbaiSideEventAccountStates],
   ['AI 版结果文案映射', testWbaiOutcomeMapping],
   ['AI 版签到与成长中心两步确认', testWbaiConfirmButtons],
-  ['AI 版多账号解绑与设为主号', testWbaiAccountActions],
-  ['AI 版已去除绑定操作', testWbaiBindRemoved],
+  ['AI 版账号卡片操作对齐国内版', testWbaiAccountActions],
+  ['AI 版已去除绑定与解绑操作', testWbaiBindRemoved],
   ['AI 版后端完成事件与日志刷新', testWbaiBackendEvents],
   ['AI 版本月日历与历史按账号筛选', testWbaiCalendarAndHistoryFilter],
   ['AI 版指标详情与导入账号', testWbaiDashboardKvAndImport],
