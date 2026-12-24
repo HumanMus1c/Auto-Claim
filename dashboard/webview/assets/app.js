@@ -5256,10 +5256,17 @@ function renderWbaiCards(data) {
 
   const active = wbaiActive(data);
   if (accounts.length) {
+    const localOnly = accounts.length === 1 && !!accounts[0].local;
     setCard('wbaAccounts', 'wbaAccountsHint', accounts.length,
-      active ? '当前主号：' + active.name : '尚未指定主号');
+      localOnly ? '本机登录态（未绑定）'
+        : (active ? '当前主号：' + wbaiDisplayName(active.name) : '尚未指定主号'));
   } else if (local.found) {
-    setCard('wbaAccounts', 'wbaAccountsHint', 0, '检测到本机登录态，可点击「绑定当前」');
+    const sync = data.local_sync || {};
+    if (sync.ok === false) {
+      setCard('wbaAccounts', 'wbaAccountsHint', 0, '本机登录态自动添加失败');
+    } else {
+      setCard('wbaAccounts', 'wbaAccountsHint', 0, '检测到本机登录态，刷新监控会自动识别并添加');
+    }
   } else {
     setCard('wbaAccounts', 'wbaAccountsHint', 0, '未登录');
   }
@@ -5291,12 +5298,19 @@ function renderWbaiAccounts(data) {
 
   if (!accounts.length) {
     if (local.found) {
-      traeEmpty(box, '检测到本机 AI 版登录态'
-        + (local.region_label ? '（' + local.region_label + '）' : '')
-        + '，但尚未绑定账号。点击「绑定当前」保存为独立账号，之后可按账号查看日历与历史。');
+      const sync = data.local_sync || {};
+      if (sync.ok === false) {
+        traeEmpty(box, '检测到本机登录态，但自动识别失败：'
+          + (sync.report || sync.error || '未知原因'));
+      } else {
+        traeEmpty(box, '检测到本机 AI 版登录态'
+          + (local.region_label ? '（' + local.region_label + '）' : '')
+          + '；刷新监控会自动识别并加入账号列表，无需手动填写备注名。');
+      }
     } else {
       traeEmpty(box, '还没有 WorkBuddy AI 版账号。先登录 AI 版桌面端，'
-        + '再点击「导入账号」或「绑定当前」；AI 版凭据与国内版完全独立。');
+        + '再点击「导入账号」或「刷新监控」；检测到本机登录态后会自动识别并添加，'
+        + 'AI 版凭据与国内版完全独立。');
     }
     return;
   }
@@ -5310,15 +5324,16 @@ function renderWbaiAccounts(data) {
     const head = document.createElement('div');
     head.className = 'ta-head';
 
+    const displayName = wbaiDisplayName(account.name) || 'AI 账号';
     const avatar = document.createElement('span');
     avatar.className = 'ta-avatar';
-    avatar.textContent = accountInitial(account.name);
+    avatar.textContent = accountInitial(displayName);
 
     const identity = document.createElement('div');
     identity.className = 'ta-identity';
     const name = document.createElement('div');
     name.className = 'ta-name';
-    name.textContent = account.name || 'AI 账号';
+    name.textContent = displayName;
     name.title = name.textContent;
     const sub = document.createElement('div');
     sub.className = 'ta-sub';
@@ -5344,7 +5359,11 @@ function renderWbaiAccounts(data) {
     const badges = document.createElement('div');
     badges.className = 'ta-badges';
     badges.appendChild(traeBadge('AI 版', 'region-ai'));
-    if (account.active) badges.appendChild(traeBadge('主号', 'main'));
+    if (account.local) {
+      badges.appendChild(traeBadge('本机登录 · 未绑定', 'warn'));
+    } else if (account.active) {
+      badges.appendChild(traeBadge('主号', 'main'));
+    }
     if (account.credential_exists === false) {
       badges.appendChild(traeBadge('需重新绑定', 'err'));
     } else if (broken) {
@@ -5366,20 +5385,26 @@ function renderWbaiAccounts(data) {
 
     const meta = document.createElement('div');
     meta.className = 'ta-meta';
-    meta.textContent = '最近结果 ' + (account.last_result ? wbaiResultLabel(account.last_result) : '尚未运行')
-      + ' · 最近运行 ' + wbaiShortTime(account.last_run_at);
+    if (account.local) {
+      meta.textContent = '本机客户端当前登录态（未绑定）；点击「导入账号」或「绑定当前」保存为独立账号快照。';
+    } else {
+      meta.textContent = '最近结果 ' + (account.last_result ? wbaiResultLabel(account.last_result) : '尚未运行')
+        + ' · 最近运行 ' + wbaiShortTime(account.last_run_at);
+    }
     card.appendChild(meta);
 
-    const actions = document.createElement('div');
-    actions.className = 'ta-actions';
-    if (!account.active) {
-      actions.appendChild(wbaiAccountButton('use', account.name, '设为主号',
-        '切换主号，用于「刷新状态」与日历默认展示'));
+    if (!account.local) {
+      const actions = document.createElement('div');
+      actions.className = 'ta-actions';
+      if (!account.active) {
+        actions.appendChild(wbaiAccountButton('use', account.name, '设为主号',
+          '切换主号，用于「刷新状态」与日历默认展示'));
+      }
+      actions.appendChild(wbaiAccountButton('unbind', account.name, '解绑',
+        '从本机 AI 版账号清单移除该账号及其凭据副本（需要二次确认）',
+        'danger', false, '确认解绑？'));
+      card.appendChild(actions);
     }
-    actions.appendChild(wbaiAccountButton('unbind', account.name, '解绑',
-      '从本机 AI 版账号清单移除该账号及其凭据副本（需要二次确认）',
-      'danger', false, '确认解绑？'));
-    card.appendChild(actions);
     box.appendChild(card);
   });
 }
@@ -5403,7 +5428,7 @@ function renderWbaiKv(data) {
     traeFmt(wbaiTodayCredit(data, today)),
     wbaiMonthDates(data).size + ' 天',
     accounts.length + ' 个',
-    data.active || '—',
+    data.active ? wbaiDisplayName(data.active) : '—',
     local.found
       ? ((local.region_label || '可用') + (local.error ? ' · 异常' : ''))
       : (local.error ? '读取失败' : '未找到'),
@@ -5430,7 +5455,7 @@ function syncWbaiAccountFilter(select, data) {
     keys.push(key);
     labels[key] = label || wbaiDisplayName(key);
   };
-  (data.accounts || []).forEach((a) => add(a.name, a.name));
+  (data.accounts || []).forEach((a) => add(a.name, wbaiDisplayName(a.name)));
   ((data.history && data.history.accounts) || []).forEach((a) => {
     const key = a.name || a.key;
     add(key, wbaiDisplayName(key));
@@ -5622,9 +5647,11 @@ function renderWbai(data) {
   const hint = $('wbaiHint');
   if (hint) {
     const active = wbaiActive(WBAI_DATA);
-    hint.textContent = 'AI 版使用独立凭据、账号目录与计划任务；刷新监控只读，'
-      + '一键签到与成长中心会真实改动服务端状态。'
-      + (active ? ' 当前主号：' + active.name : '');
+    hint.textContent = 'AI 版使用独立凭据、账号目录与计划任务；刷新监控会扫描本机登录态并'
+      + '自动识别添加账号，一键签到与成长中心会真实改动服务端状态。'
+      + (active ? (active.local
+        ? ' 当前使用本机登录态（未绑定），点击「导入账号」可保存为独立账号快照。'
+        : ' 当前主号：' + wbaiDisplayName(active.name)) : '');
     hint.title = WBAI_DATA.directory ? 'AI 版数据目录：' + WBAI_DATA.directory : '';
   }
 
@@ -5775,7 +5802,7 @@ function wbaiRefreshAccounts() {
   const accounts = data.accounts || [];
   const local = data.local || {};
   if (!accounts.length && !local.found) {
-    appendWbaiLog('还没有 AI 版账号；请先登录 WorkBuddy AI 版桌面端并点击「绑定当前」', 'warn');
+    appendWbaiLog('还没有 AI 版账号；请先登录 WorkBuddy AI 版桌面端，刷新监控会自动识别并添加', 'warn');
     return;
   }
   wbaiRun('status');
@@ -5790,7 +5817,7 @@ function wbaiImport() {
       if (r && r.ok) {
         appendWbaiLog('导入账号：' + (r.report || '完成'), 'ok');
       } else {
-        appendWbaiLog('导入账号失败：' + ((r && r.error) || '未知错误'), 'err');
+        appendWbaiLog('导入账号失败：' + ((r && (r.error || r.report)) || '未知错误'), 'err');
       }
     })
     .catch((e) => appendWbaiLog('导入账号调用失败：' + e, 'err'))
@@ -6097,7 +6124,7 @@ function openWbaiBindDialog() {
       hint.textContent = '检测到本机 AI 版登录态'
         + (local.region_label ? '（' + local.region_label + '）' : '')
         + (local.uid_masked ? '，UID ' + local.uid_masked : '')
-        + '。填写备注名后绑定为独立账号快照；绑定后可多账号轮换签到。';
+        + '。备注名可留空，将按本机登录态自动识别并生成账号名；扫描也会自动导入。';
     } else {
       hint.textContent = '尚未检测到本机 AI 版登录凭据；请先登录 WorkBuddy AI 版桌面端再绑定。';
     }
@@ -6119,11 +6146,6 @@ async function submitWbaiBind(event) {
   const error = $('wbaiBindError');
   error.textContent = '';
   const name = $('wbaiBindName').value.trim();
-  if (!name) {
-    error.textContent = '请输入账号备注名（例如：主号 / 小号 1）';
-    $('wbaiBindName').focus();
-    return;
-  }
 
   setTraeFormBusy('wbaiBindForm', 'btnWbaiBindSave', true, '绑定中…');
   try {
@@ -6132,7 +6154,8 @@ async function submitWbaiBind(event) {
       error.textContent = (r && (r.error || r.report)) || '绑定失败';
       return;
     }
-    appendWbaiLog('已绑定 AI 版账号「' + name + '」：' + (r.report || '操作完成'), 'ok');
+    const label = (r && r.account) || name || '本机账号';
+    appendWbaiLog('已绑定 AI 版账号「' + label + '」：' + (r.report || '操作完成'), 'ok');
     closeWbaiBindDialog();
     refreshWbai(true);
   } catch (e) {

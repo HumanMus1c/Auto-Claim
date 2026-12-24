@@ -569,20 +569,20 @@
     </section>
 
     <section class="actions">
-      <button class="btn primary" id="btnWbaiRefresh" title="重新读取 AI 版账号、本月签到历史与本机登录态（不联网）">刷新监控</button>
+      <button class="btn primary" id="btnWbaiRefresh" title="重新读取 AI 版账号、本月签到历史与本机登录态，并自动识别添加本机账号（不联网）">刷新监控</button>
       <button class="btn act" id="btnWbaiClaim" title="逐个账号查询并签到今日积分；已签到的账号会自动跳过">一键签到</button>
       <button class="btn ghost" id="btnWbaiGrowth" title="真实调用 AI 版成长中心接口领取积分">成长中心</button>
       <div class="spacer"></div>
     </section>
-    <p class="hint" id="wbaiHint">AI 版使用独立凭据、账号目录与计划任务；刷新监控只读，签到与成长中心会真实改动服务端状态。</p>
+    <p class="hint" id="wbaiHint">AI 版使用独立凭据、账号目录与计划任务；刷新监控会扫描本机登录态并自动识别添加账号，一键签到与成长中心会真实改动服务端状态。</p>
 
     <section class="pane account-pane pane-wbai-accounts">
       <div class="pane-head">
         <h2>账号</h2>
         <div class="pane-tools">
           <span class="growth-updated" id="wbaiAccountsAt">尚未刷新</span>
-          <button class="mini-btn" id="btnWbaiImport" title="重新读取本机 AI 版登录态并刷新凭据">导入账号</button>
-          <button class="mini-btn" id="btnWbaiBind" title="把本机 AI 版当前登录态绑定为独立账号">绑定当前</button>
+          <button class="mini-btn" id="btnWbaiImport" title="重新读取本机 AI 版登录态，自动识别并刷新账号">导入账号</button>
+          <button class="mini-btn" id="btnWbaiBind" title="把本机 AI 版当前登录态绑定为独立账号（备注名可留空自动生成）">绑定当前</button>
           <button class="mini-btn" id="btnWbaiAccountsRefresh" title="查询 AI 版当前主号的最新签到状态">刷新状态</button>
         </div>
       </div>
@@ -677,11 +677,11 @@
       <h2>绑定 AI 版当前账号</h2>
       <button class="icon-btn" type="button" id="btnWbaiBindClose" aria-label="关闭">×</button>
     </div>
-    <p class="modal-hint" id="wbaiBindHint">把本机 WorkBuddy AI 版的当前登录态保存为独立账号快照；请先登录 AI 版桌面端。绑定后可用于多账号轮换签到。</p>
+    <p class="modal-hint" id="wbaiBindHint">把本机 WorkBuddy AI 版的当前登录态保存为独立账号快照；请先登录 AI 版桌面端。留空备注名时会自动识别并生成账号名。</p>
     <label class="field">
-      <span>账号备注名</span>
+      <span>账号备注名（可选）</span>
       <input id="wbaiBindName" type="text" maxlength="32" spellcheck="false"
-             placeholder="例如：主号 / 小号 1（仅中英文、数字、点、下划线、短横线）">
+             placeholder="留空自动生成；例如：主号 / 小号 1（仅中英文、数字、点、下划线、短横线）">
     </label>
     <p class="form-error" id="wbaiBindError"></p>
     <div class="modal-actions">

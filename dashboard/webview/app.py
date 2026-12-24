@@ -2083,7 +2083,11 @@ class Api:
         return out
 
     def workbuddy_ai_monitor(self):
-        """读取 AI 版账号、本月签到历史、本机登录态与日志（不联网）。"""
+        """读取 AI 版账号、本月签到历史、本机登录态与日志（不联网）。
+
+        每次探测到本机 AI 版登录态都会自动识别并加入账号清单（按 UID 去重：
+        未绑定则新增，凭据变化则刷新快照），无需用户手动填写备注名绑定。
+        """
         result = {
             "ok": True,
             "path": SIGNIN,
@@ -2103,17 +2107,30 @@ class Api:
                           desktop=result["desktop"])
             return cached
 
+        local_sync = None
         try:
             with _SIGNIN_LOCK:
                 signin = _load_signin()
                 _reset_signin_budget(signin)
                 with signin.edition_scope("ai"):
+                    local = self._wbai_local_auth(signin)
+                    local_sync = self._wbai_auto_sync_local(signin, local)
                     listed = signin.list_accounts()
                     history = signin.checkin_history()
-                    local = self._wbai_local_auth(signin)
         except Exception as exc:
             return dict(result, ok=False, busy=False,
                         error="%s: %s" % (type(exc).__name__, exc))
+
+        if local_sync and local_sync.get("ok") and local_sync.get("result") in (
+                "BOUND", "UPDATED"):
+            report = local_sync.get("report") or ""
+            _append_ai_log({"result": local_sync.get("result"),
+                            "account": local_sync.get("account"),
+                            "report": report})
+            _append_log("WorkBuddy AI 自动%s本机账号：%s"
+                        % ("添加" if local_sync.get("result") == "BOUND"
+                           else "更新", report))
+            result["log"] = _signin_ai_log_snapshot()
 
         by_name = {item.get("name"): item for item in history.get("accounts", [])}
         rows = []
@@ -2123,13 +2140,48 @@ class Api:
             item["month_days"] = hist.get("count", 0)
             item["days"] = hist.get("days", [])
             rows.append(item)
+
+        active = listed.get("active")
+        if (not rows and local.get("found") and not local.get("error")
+                and local.get("region_kind") == "ai"):
+            # 自动写入失败（例如账号清单暂时不可写）时的兜底：本机客户端当前
+            # 登录态就是计划任务的默认执行凭据，先作为只读账号卡片展示，
+            # 避免“侧边栏已签到、账号列表却空白”。
+            local_name = ("uid:" + local["uid_masked"]) if local.get("uid_masked") else "current"
+            hist = None
+            for item in history.get("accounts", []):
+                if item.get("key") == local_name or item.get("name") == local_name:
+                    hist = item
+                    break
+            if hist is None and local.get("uid_masked"):
+                for item in history.get("accounts", []):
+                    if item.get("uid") == local["uid_masked"]:
+                        hist = item
+                        local_name = item.get("name") or item.get("key") or local_name
+                        break
+            hist = hist or {}
+            rows.append({
+                "name": local_name,
+                "uid": local.get("uid_masked") or "",
+                "endpoint": local.get("endpoint") or "",
+                "active": True,
+                "credential_exists": True,
+                "expires_at": "",
+                "last_run_at": "",
+                "last_result": "",
+                "month_days": hist.get("count", 0),
+                "days": hist.get("days", []),
+                "local": True,
+            })
+            active = local_name
+
         today = time.strftime("%Y-%m-%d")
         today_checked = [
             row["name"] for row in rows
             if any(day.get("date") == today for day in row.get("days", []))
         ]
         data = dict(result, busy=False, accounts=rows,
-                    active=listed.get("active"),
+                    active=active,
                     directory=listed.get("directory"),
                     report=listed.get("report"),
                     account_count=len(rows),
@@ -2138,6 +2190,7 @@ class Api:
                     today_checked=today_checked,
                     today_count=len(today_checked),
                     local=local,
+                    local_sync=local_sync,
                     at=time.strftime("%Y-%m-%d %H:%M:%S"))
         self._wbai_last = data
         return data
@@ -2220,10 +2273,19 @@ class Api:
                     if action == "accounts":
                         result = dict(signin.list_accounts(), result="ACCOUNTS")
                     elif action == "bind":
-                        if not name or not str(name).strip():
-                            return {"ok": False, "error": "请输入账号备注名"}
-                        result = dict(signin.bind_account(str(name).strip()),
-                                      result="BOUND")
+                        raw_name = str(name).strip() if name is not None else ""
+                        if raw_name:
+                            result = dict(signin.bind_account(raw_name),
+                                          result="BOUND")
+                        else:
+                            # 备注名留空时按本机登录态自动识别并生成账号名，
+                            # 与监控扫描的自动导入行为保持一致。
+                            auth_file, _looked = signin.find_auth_file("ai")
+                            if not auth_file:
+                                result = {"ok": False, "result": "NO_AUTH",
+                                          "error": "未找到本机 WorkBuddy AI 版登录凭据"}
+                            else:
+                                result = self._wbai_import_auth(signin, auth_file)
                     elif action == "use":
                         result = dict(signin.use_account(name), result="ACTIVE")
                     else:
@@ -2233,7 +2295,8 @@ class Api:
                 type(exc).__name__, exc)
             result = {"ok": False, "error": report,
                       "result": getattr(exc, "result", "ERROR")}
-        if result.get("result") in ("BOUND", "ACTIVE", "UNBOUND", "ACCOUNTS"):
+        if result.get("result") in ("BOUND", "UPDATED", "ACTIVE",
+                                    "UNBOUND", "ACCOUNTS"):
             result.setdefault("ok", True)
             if result.get("result") != "ACCOUNTS":
                 _append_ai_log({"result": result.get("result"),
@@ -2243,18 +2306,123 @@ class Api:
                             % (action, result.get("report") or result.get("error") or ""))
         return result
 
+    @staticmethod
+    def _wbai_import_name(signin, uid, existing_names):
+        """为本机登录态生成不冲突的默认账号名（只含合法字符与脱敏 UID）。"""
+        hint = signin._mask_value(uid)
+        compact = "".join(c for c in hint if c.isalnum() or c in "._-")
+        base = ("本机-" + compact) if compact else "本机账号"
+        base = base[:32].rstrip(" .") or "本机账号"
+        reserved = {str(n).casefold() for n in signin.RESERVED_ACCOUNT_NAMES}
+        taken = {str(n).casefold() for n in existing_names}
+        candidate = base
+        index = 2
+        while (not signin._valid_account_name(candidate)
+               or candidate.casefold() in reserved
+               or candidate.casefold() in taken):
+            suffix = "-%d" % index
+            candidate = base[:32 - len(suffix)] + suffix
+            index += 1
+        return candidate
+
+    @staticmethod
+    def _wbai_snapshot_current(signin, auth_file, entry):
+        """账号快照是否已与本机凭据逐字节一致（避免每次扫描重复写入）。"""
+        path = signin.credential_path(entry)
+        try:
+            if not os.path.isfile(path):
+                return False
+            if os.path.normcase(os.path.abspath(path)) == os.path.normcase(
+                    os.path.abspath(auth_file)):
+                return True
+            with open(path, "rb") as fh:
+                saved = fh.read()
+            with open(auth_file, "rb") as fh:
+                current = fh.read()
+            return saved == current
+        except OSError:
+            return False
+
+    def _wbai_import_auth(self, signin, auth_file, always_update=True):
+        """按 UID 去重导入本机 AI 凭据：已有账号刷新快照，否则新增绑定。
+
+        ``always_update=False`` 时，账号快照已与当前凭据一致就保持不变，
+        供监控自动扫描使用，避免反复写盘与刷日志。
+        """
+        session = signin.load_session_retry(auth_file)
+        signin._validate_session(session)
+        if signin._session_edition(session) != signin.EDITION_AI:
+            return {"ok": False,
+                    "report": "当前本机凭据不是 WorkBuddy AI 版登录态，未导入"}
+        uid = str((session.get("account") or {}).get("uid") or "").strip()
+        registry = signin.load_registry()
+        existing = next((entry for entry in registry["accounts"]
+                         if uid and entry.get("uid") == uid), None)
+        if existing:
+            if (not always_update
+                    and self._wbai_snapshot_current(signin, auth_file, existing)):
+                return {
+                    "ok": True,
+                    "result": "UNCHANGED",
+                    "updated": False,
+                    "account": existing["name"],
+                    "uid": signin._uid_hint(uid),
+                    "endpoint": existing.get("endpoint") or "",
+                    "active": registry.get("active"),
+                    "report": "本机 AI 版登录态已同步为账号「%s」"
+                              % existing["name"],
+                }
+            result = signin.bind_account(existing["name"], source=auth_file, force=True)
+            result = dict(result, ok=True, result="UPDATED", updated=True)
+        else:
+            name = self._wbai_import_name(
+                signin, uid, [entry["name"] for entry in registry["accounts"]])
+            result = signin.bind_account(name, source=auth_file)
+            result = dict(result, ok=True, result="BOUND", updated=False)
+        return result
+
+    def _wbai_auto_sync_local(self, signin, local):
+        """探测到本机 AI 登录态后自动识别并写入账号清单（扫描即同步）。"""
+        if not local or not local.get("found") or local.get("error"):
+            return None
+        auth_file = local.get("path")
+        if not auth_file:
+            return None
+        try:
+            return self._wbai_import_auth(signin, auth_file, always_update=False)
+        except Exception as exc:
+            report = getattr(exc, "report", None) or "%s: %s" % (
+                type(exc).__name__, exc)
+            return {"ok": False, "result": getattr(exc, "result", "ERROR"),
+                    "report": report, "error": report}
+
     def workbuddy_ai_import(self):
-        """重新读取本机 AI 版登录态（只读校验）。"""
+        """读取本机 AI 版登录态并导入账号清单（按 UID 去重更新凭据快照）。"""
         if not os.path.isfile(SIGNIN):
             return {"ok": False, "error": "未找到 signin.py"}
         try:
             with _SIGNIN_LOCK:
-                ok, report = _reimport_local("workbuddy-ai")
+                signin = _load_signin()
+                _reset_signin_budget(signin)
+                with signin.edition_scope("ai"):
+                    auth_file, _looked = signin.find_auth_file("ai")
+                    if not auth_file:
+                        result = {"ok": False,
+                                  "report": "未找到本机 WorkBuddy AI 版登录凭据"}
+                    else:
+                        result = self._wbai_import_auth(signin, auth_file)
         except Exception as exc:
-            return {"ok": False,
-                    "error": "%s: %s" % (type(exc).__name__, exc)}
+            report = getattr(exc, "report", None) or "%s: %s" % (
+                type(exc).__name__, exc)
+            result = {"ok": False, "error": report,
+                      "result": getattr(exc, "result", "ERROR")}
+        report = result.get("report") or result.get("error") or ""
         _append_log("WorkBuddy AI 导入账号：%s" % report)
-        return {"ok": bool(ok), "report": report}
+        if result.get("ok"):
+            _append_ai_log({"result": result.get("result"),
+                            "account": result.get("account"),
+                            "report": report})
+        return result
 
     def workbuddy_ai_service_status(self):
         """读取 WorkBuddy AI 版独立计划任务状态。"""

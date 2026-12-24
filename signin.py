@@ -1537,6 +1537,7 @@ def bind_account(name, source=None, force=False):
             if not registry.get("active"):
                 registry["active"] = name
             save_registry(registry)
+            _merge_unbound_history_locked(name, uid)
         except Exception:
             try:
                 os.unlink(target)
@@ -1698,6 +1699,67 @@ def load_checkin_history():
     if not isinstance(data, dict) or not isinstance(data.get("accounts"), dict):
         return _empty_checkin_history()
     return data
+
+
+def _merge_unbound_history_locked(name, uid):
+    """把未绑定本机登录期间写入的 uid:… 历史并入刚绑定的账号。
+
+    调用方必须已经持有 ``_registry_lock``；历史写入失败不影响绑定结果。
+    """
+    try:
+        path = checkin_history_path()
+        if not os.path.exists(path):
+            return
+        history = load_checkin_history()
+        buckets = history.get("accounts")
+        if not isinstance(buckets, dict):
+            return
+        uid_masked = _mask_value(uid)
+        source_key = "uid:" + uid_masked if uid_masked else "current"
+        sources = []
+        for key, bucket in buckets.items():
+            if key == name or not isinstance(bucket, dict):
+                continue
+            if key not in (source_key, "current"):
+                continue
+            if bucket.get("name") and bucket.get("name") != key:
+                continue
+            if uid_masked and bucket.get("uid") and bucket.get("uid") != uid_masked:
+                continue
+            sources.append(key)
+        if not sources:
+            return
+        target = buckets.get(name)
+        if not isinstance(target, dict):
+            target = {"name": name, "uid": uid_masked, "days": {}}
+            buckets[name] = target
+        target["name"] = name
+        if uid_masked:
+            target["uid"] = uid_masked
+        days = target.get("days")
+        if not isinstance(days, dict):
+            days = {}
+            target["days"] = days
+        stamps = [target.get("updated_at") or ""]
+        for key in sources:
+            bucket = buckets.pop(key)
+            stamps.append(bucket.get("updated_at") or "")
+            source_days = bucket.get("days")
+            if not isinstance(source_days, dict):
+                continue
+            for date, item in source_days.items():
+                if not isinstance(date, str) or not isinstance(item, dict):
+                    continue
+                existing = days.get(date)
+                if not isinstance(existing, dict):
+                    days[date] = dict(item)
+                elif (existing.get("result") not in ("CLAIMED", "ALREADY")
+                      and item.get("result") in ("CLAIMED", "ALREADY")):
+                    days[date] = dict(existing, **item)
+        target["updated_at"] = max(stamps) or target.get("updated_at") or ""
+        _atomic_write(path, _dumps(history).encode("utf-8"))
+    except Exception:
+        pass
 
 
 def _extract_checkin_dates(value, depth=0):

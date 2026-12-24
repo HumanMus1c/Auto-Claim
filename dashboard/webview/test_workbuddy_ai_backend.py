@@ -1322,7 +1322,8 @@ class WorkBuddyAIApiTest(WorkBuddyAITestBase):
         self.assertEqual(self.api.workbuddy_ai_account_action("bogus", "x"),
                          {"ok": False, "error": "未知账号操作：bogus"})
         self.assertEqual(self.api.workbuddy_ai_account_action("bind", "   "),
-                         {"ok": False, "error": "请输入账号备注名"})
+                         {"ok": False, "result": "NO_AUTH",
+                          "error": "未找到本机 WorkBuddy AI 版登录凭据"})
 
         self._ai_source("src1.info", "ai-user-0001")
         bound = self.api.workbuddy_ai_account_action("bind", " alice ")
@@ -1573,6 +1574,211 @@ class WorkBuddyAIApiTest(WorkBuddyAITestBase):
         with open(self.ai_log, "r", encoding="utf-8") as fh:
             self.assertIn("异常：RuntimeError: boom", fh.read())
 
+    def test_monitor_auto_detects_and_adds_local_account_without_remark(self):
+        session = make_session(uid="ai-user-0001")
+        local_src = self._ai_source("monitor-local.info", "ai-user-0001")
+        with signin.edition_scope("ai"):
+            signin._record_checkin_history(
+                None, session, {"result": "CLAIMED", "credit": 75})
+        self.assertFalse(os.path.exists(
+            os.path.join(self.accounts_ai, signin.ACCOUNTS_REGISTRY_NAME)))
+
+        desktop = {"installed": True, "running": False,
+                   "path": "x.exe", "source": "目录"}
+        with mock.patch.object(app, "_desktop_state", return_value=desktop):
+            data = self.api.workbuddy_ai_monitor()
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["account_count"], 1)
+        self.assertEqual(len(data["accounts"]), 1)
+        row = data["accounts"][0]
+        self.assertNotIn("local", row)
+        self.assertEqual(row["name"], "本机-ai-u0001")
+        self.assertEqual(row["uid"], "ai-user-…")
+        self.assertTrue(row["active"])
+        self.assertEqual(row["month_days"], 1)
+        self.assertEqual(row["days"][0]["credit"], 75)
+        self.assertEqual(data["active"], "本机-ai-u0001")
+        self.assertEqual(data["today_checked"], ["本机-ai-u0001"])
+        self.assertEqual(data["today_count"], 1)
+        self.assertEqual(data["local_sync"]["result"], "BOUND")
+        self.assertEqual(data["local_sync"]["account"], "本机-ai-u0001")
+        self.assertTrue(any('"result": "BOUND"' in line
+                            for line in data["log"]["lines"]))
+        self.assertEqual(data["history"]["accounts"][0]["name"], row["name"])
+        self.assertNotIn("uid:ai-u…0001",
+                         [item["key"] for item in data["history"]["accounts"]])
+        with signin.edition_scope("ai"):
+            listed = signin.list_accounts()
+            history = signin.checkin_history()
+        self.assertEqual(listed["count"], 1)
+        self.assertEqual(listed["active"], "本机-ai-u0001")
+        self.assertEqual(history["accounts"][0]["count"], 1)
+        self.assertFalse(os.path.exists(
+            os.path.join(self.accounts_cn, signin.ACCOUNTS_REGISTRY_NAME)))
+        with open(self.ai_log, "r", encoding="utf-8") as fh:
+            ai_log = fh.read()
+        self.assertIn('"result": "BOUND"', ai_log)
+        self.assertNotIn("synthetic-token", ai_log)
+        with open(app._log_path(), "r", encoding="utf-8") as fh:
+            self.assertIn("WorkBuddy AI 自动添加本机账号：", fh.read())
+
+        # 再次扫描：快照已最新，不重复写入账号或刷日志。
+        with mock.patch.object(app, "_desktop_state", return_value=desktop):
+            again = self.api.workbuddy_ai_monitor()
+        self.assertEqual(again["local_sync"]["result"], "UNCHANGED")
+        self.assertEqual(again["account_count"], 1)
+        self.assertEqual(again["accounts"][0]["name"], "本机-ai-u0001")
+        with open(self.ai_log, "r", encoding="utf-8") as fh:
+            self.assertEqual(fh.read().count('"result": "BOUND"'), 1)
+
+        # 本机客户端刷新令牌后，扫描自动更新同一账号的凭据快照。
+        self.write_json(local_src,
+                        make_session(uid="ai-user-0001", token="fresh-token"))
+        with mock.patch.object(app, "_desktop_state", return_value=desktop):
+            refreshed = self.api.workbuddy_ai_monitor()
+        self.assertEqual(refreshed["local_sync"]["result"], "UPDATED")
+        self.assertEqual(refreshed["local_sync"]["account"], "本机-ai-u0001")
+        self.assertTrue(refreshed["local_sync"]["updated"])
+        self.assertEqual(refreshed["account_count"], 1)
+        with signin.edition_scope("ai"):
+            entry = signin.load_registry()["accounts"][0]
+            snapshot = signin.load_session(signin.credential_path(entry))
+        self.assertEqual(snapshot["auth"]["accessToken"], "fresh-token")
+
+        # 本机切换到另一个 AI 版账号后，扫描自动追加新账号。
+        self._ai_source("monitor-local-2.info", "ai-user-0002")
+        with mock.patch.object(app, "_desktop_state", return_value=desktop):
+            second = self.api.workbuddy_ai_monitor()
+        self.assertEqual(second["local_sync"]["result"], "BOUND")
+        self.assertEqual(second["local_sync"]["account"], "本机-ai-u0002")
+        self.assertEqual(second["account_count"], 2)
+        self.assertEqual(second["active"], "本机-ai-u0001")
+        with signin.edition_scope("ai"):
+            self.assertEqual(signin.list_accounts()["count"], 2)
+
+    def test_monitor_syncs_existing_manual_account_without_renaming(self):
+        src = self._ai_source("manual-ai.info", "ai-user-0001")
+        with signin.edition_scope("ai"):
+            signin.bind_account("1", src)
+        desktop = {"installed": True, "running": False,
+                   "path": "x.exe", "source": "目录"}
+        with mock.patch.object(app, "_desktop_state", return_value=desktop):
+            data = self.api.workbuddy_ai_monitor()
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["local_sync"]["result"], "UNCHANGED")
+        self.assertEqual(data["local_sync"]["account"], "1")
+        self.assertEqual(data["account_count"], 1)
+        self.assertEqual(data["accounts"][0]["name"], "1")
+        self.assertEqual(data["active"], "1")
+
+        self.write_json(src, make_session(uid="ai-user-0001", token="new-token"))
+        with mock.patch.object(app, "_desktop_state", return_value=desktop):
+            refreshed = self.api.workbuddy_ai_monitor()
+        self.assertEqual(refreshed["local_sync"]["result"], "UPDATED")
+        self.assertEqual(refreshed["local_sync"]["account"], "1")
+        self.assertEqual(refreshed["account_count"], 1)
+        self.assertEqual(refreshed["accounts"][0]["name"], "1")
+        with signin.edition_scope("ai"):
+            entry = signin.load_registry()["accounts"][0]
+            snapshot = signin.load_session(signin.credential_path(entry))
+        self.assertEqual(entry["name"], "1")
+        self.assertEqual(snapshot["auth"]["accessToken"], "new-token")
+
+    def test_monitor_does_not_import_non_ai_credential(self):
+        cn_src = self.write_session(
+            "cn-monitor.info",
+            make_session(domain="www.workbuddy.cn",
+                         endpoint="https://copilot.tencent.com"))
+        os.environ["WORKBUDDY_AI_AUTH_FILE"] = cn_src
+        desktop = {"installed": True, "running": False,
+                   "path": "x.exe", "source": "目录"}
+        with mock.patch.object(app, "_desktop_state", return_value=desktop):
+            data = self.api.workbuddy_ai_monitor()
+        self.assertTrue(data["ok"])
+        self.assertFalse(data["local_sync"]["ok"])
+        self.assertIn("不是 WorkBuddy AI 版", data["local_sync"]["report"])
+        self.assertEqual(data["account_count"], 0)
+        self.assertEqual(data["accounts"], [])
+        self.assertFalse(os.path.exists(
+            os.path.join(self.accounts_ai, signin.ACCOUNTS_REGISTRY_NAME)))
+
+    def test_account_action_bind_blank_uses_auto_generated_name(self):
+        missing = self.api.workbuddy_ai_account_action("bind", "   ")
+        self.assertEqual(missing, {"ok": False, "result": "NO_AUTH",
+                                   "error": "未找到本机 WorkBuddy AI 版登录凭据"})
+
+        self._ai_source("blank-bind.info", "ai-user-0001")
+        bound = self.api.workbuddy_ai_account_action("bind", "   ")
+        self.assertTrue(bound["ok"])
+        self.assertEqual(bound["result"], "BOUND")
+        self.assertEqual(bound["account"], "本机-ai-u0001")
+        self.assertNotIn("synthetic-token", json.dumps(bound))
+
+        again = self.api.workbuddy_ai_account_action("bind", "")
+        self.assertTrue(again["ok"])
+        self.assertEqual(again["result"], "UPDATED")
+        self.assertEqual(again["account"], "本机-ai-u0001")
+        with signin.edition_scope("ai"):
+            self.assertEqual(signin.list_accounts()["count"], 1)
+
+    def test_import_ai_dedupes_updates_and_merges_unbound_history(self):
+        self._ai_source("first.info", "ai-user-0001")
+        session = make_session(uid="ai-user-0001")
+        with signin.edition_scope("ai"):
+            signin._record_checkin_history(
+                None, session, {"result": "CLAIMED", "credit": 75})
+            self.assertIn("uid:ai-u…0001",
+                          signin.load_checkin_history()["accounts"])
+
+        imported = self.api.workbuddy_ai_import()
+        self.assertTrue(imported["ok"])
+        self.assertEqual(imported["result"], "BOUND")
+        self.assertTrue(imported["updated"] is False)
+        name = imported["account"]
+        self.assertEqual(name, "本机-ai-u0001")
+        self.assertNotIn("synthetic-token", json.dumps(imported))
+        self.assertIn("已绑定账号「本机-ai-u0001」", imported["report"])
+
+        second = self.api.workbuddy_ai_import()
+        self.assertTrue(second["ok"])
+        self.assertEqual(second["result"], "UPDATED")
+        self.assertTrue(second["updated"] is True)
+        self.assertEqual(second["account"], name)
+        with signin.edition_scope("ai"):
+            listed = signin.list_accounts()
+            history = signin.checkin_history()
+        self.assertEqual(listed["count"], 1)
+        self.assertEqual(listed["active"], name)
+        self.assertEqual([item["name"] for item in history["accounts"]], [name])
+        self.assertEqual(history["accounts"][0]["count"], 1)
+        self.assertEqual(history["accounts"][0]["days"][0]["credit"], 75)
+        self.assertNotIn("uid:ai-u…0001",
+                         [item["key"] for item in history["accounts"]])
+
+        self._ai_source("second.info", "ai-user-0002")
+        added = self.api.workbuddy_ai_import()
+        self.assertTrue(added["ok"])
+        self.assertEqual(added["result"], "BOUND")
+        self.assertEqual(added["account"], "本机-ai-u0002")
+        with signin.edition_scope("ai"):
+            self.assertEqual(signin.list_accounts()["count"], 2)
+        self.assertFalse(os.path.exists(
+            os.path.join(self.accounts_cn, signin.ACCOUNTS_REGISTRY_NAME)))
+        self.assertFalse(os.path.exists(
+            os.path.join(self.accounts_cn, signin.CHECKIN_HISTORY_NAME)))
+
+    def test_import_ai_rejects_cn_credential(self):
+        cn_src = self.write_session(
+            "cn-import.info",
+            make_session(domain="www.workbuddy.cn",
+                         endpoint="https://copilot.tencent.com"))
+        os.environ["WORKBUDDY_AI_AUTH_FILE"] = cn_src
+        result = self.api.workbuddy_ai_import()
+        self.assertFalse(result["ok"])
+        self.assertIn("不是 WorkBuddy AI 版", result["report"])
+        self.assertFalse(os.path.exists(
+            os.path.join(self.accounts_ai, signin.ACCOUNTS_REGISTRY_NAME)))
+
     def test_import_ai_auth_and_errors(self):
         missing = os.path.join(self.root, "nope.py")
         with mock.patch.object(app, "SIGNIN", missing):
@@ -1581,12 +1787,16 @@ class WorkBuddyAIApiTest(WorkBuddyAITestBase):
 
         self._ai_source()
         result = self.api.workbuddy_ai_import()
-        self.assertEqual(result, {
-            "ok": True,
-            "report": "已重新读取本机 WorkBuddy AI 版 登录态"})
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["result"], "BOUND")
+        self.assertEqual(result["account"], "本机-ai-u0001")
+        self.assertNotIn("synthetic-token", json.dumps(result))
+        self.assertIn("已绑定账号「本机-ai-u0001」", result["report"])
         with open(app._log_path(), "r", encoding="utf-8") as fh:
-            self.assertIn("WorkBuddy AI 导入账号：已重新读取本机 WorkBuddy AI 版 登录态",
+            self.assertIn("WorkBuddy AI 导入账号：已绑定账号「本机-ai-u0001」",
                           fh.read())
+        with open(self.ai_log, "r", encoding="utf-8") as fh:
+            self.assertIn('"result": "BOUND"', fh.read())
 
         del os.environ["WORKBUDDY_AI_AUTH_FILE"]
         failed = self.api.workbuddy_ai_import()
@@ -1594,11 +1804,13 @@ class WorkBuddyAIApiTest(WorkBuddyAITestBase):
             "ok": False,
             "report": "未找到本机 WorkBuddy AI 版登录凭据"})
 
-        with mock.patch.object(app, "_reimport_local",
+        self._ai_source("local-ai-2.info", "ai-user-0002")
+        with mock.patch.object(signin, "bind_account",
                                side_effect=RuntimeError("kick")):
             broken = self.api.workbuddy_ai_import()
         self.assertEqual(broken, {"ok": False,
-                                  "error": "RuntimeError: kick"})
+                                  "error": "RuntimeError: kick",
+                                  "result": "ERROR"})
 
     def test_service_status_and_actions(self):
         status = {"ok": True, "installed": True, "tasks": [],

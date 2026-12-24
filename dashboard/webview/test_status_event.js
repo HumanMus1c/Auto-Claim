@@ -1540,6 +1540,70 @@ async function testWbaiDashboardKvAndImport() {
   assert.ok(nodeText(h.el('wbaiLog')).includes('导入账号：更新 1 个账号'));
 }
 
+function testWbaiUnboundLocalAccountCard() {
+  const h = boot();
+  const { today, month } = localDateParts();
+  const key = 'uid:12***';
+  const data = {
+    ok: true,
+    today,
+    at: '2026-12-23 15:10:00',
+    active: key,
+    accounts: [{
+      name: key, uid: '12***', endpoint: 'https://www.workbuddy.ai',
+      active: true, local: true, credential_exists: true,
+      month_days: 1, days: [{ date: today, result: 'CLAIMED', credit: 75 }],
+    }],
+    history: {
+      month,
+      accounts: [{ key, name: key, uid: '12***', count: 1,
+        days: [{ date: today, result: 'CLAIMED', credit: 75 }] }],
+      events: [{ date: today, account: key, result: 'CLAIMED', credit: 75,
+        at: today + ' 15:10:00' }],
+    },
+    local: { found: true, region_label: 'AI 版', uid_masked: '12***' },
+    log: { lines: [], at: '' },
+    desktop: { installed: true, running: false },
+  };
+  h.context.renderWbai(data);
+
+  const cards = findAll(h.el('wbaiAccounts'), (n) =>
+    n.classList && n.classList.contains('wbai-account'));
+  assert.strictEqual(cards.length, 1, '未绑定时也应展示本机登录账号卡片');
+  const text = nodeText(h.el('wbaiAccounts'));
+  assert.ok(text.includes('客户端当前登录'));
+  assert.ok(text.includes('本机登录 · 未绑定'));
+  assert.ok(!text.includes('尚未绑定账号'));
+  assert.strictEqual(findAll(h.el('wbaiAccounts'), (n) =>
+    n.dataset && n.dataset.wbaiAction).length, 0,
+    '只读本机卡片不应出现解绑/设为主号按钮');
+  assert.strictEqual(h.el('wbaAccounts').textContent, '1');
+  assert.strictEqual(h.el('wbaAccountsHint').textContent, '本机登录态（未绑定）');
+  assert.strictEqual(h.wbaiDds[4].textContent, '客户端当前登录');
+
+  const select = h.el('wbaiCalAccount');
+  assert.strictEqual(select.children.length, 2, '筛选下拉只有全部 + 本地登录');
+  assert.strictEqual(select.children[1].textContent, '客户端当前登录');
+  assert.ok(nodeText(h.el('wbaiCal')).includes('本月 1 天'));
+  assert.ok(nodeText(h.el('wbaiHistory')).includes('客户端当前登录'));
+  assert.strictEqual(h.el('wbaiSideHint').textContent, '今天已签到，成功领取75积分！');
+  assert.strictEqual(h.el('wbaiDot').className, 'side-dot ok');
+
+  // 自动识别失败时展示原因，不假装已绑定
+  const failed = boot();
+  failed.context.renderWbai({
+    ok: true, today, active: null, accounts: [],
+    history: { month, accounts: [], events: [] },
+    local: { found: true, region_label: 'AI 版', uid_masked: '12***' },
+    local_sync: { ok: false, report: '当前本机凭据不是 WorkBuddy AI 版登录态，未导入' },
+    log: { lines: [], at: '' },
+    desktop: { installed: true, running: false },
+  });
+  assert.strictEqual(failed.el('wbaAccountsHint').textContent, '本机登录态自动添加失败');
+  assert.ok(nodeText(failed.el('wbaiAccounts')).includes('自动识别失败'));
+  assert.ok(nodeText(failed.el('wbaiAccounts')).includes('不是 WorkBuddy AI 版'));
+}
+
 function testWbaiServiceRendering() {
   let h = boot();
   h.context.renderWbaiService({ supported: false, ok: true });
@@ -1747,21 +1811,29 @@ async function testWbaiBindDialog() {
   const calls = [];
   h.api.workbuddy_ai_account_action = (action, name) => {
     calls.push([action, name]);
-    return Promise.resolve({ ok: true, report: '已保存快照' });
+    return Promise.resolve(name
+      ? { ok: true, report: '已保存快照' }
+      : { ok: true, account: '本机-ai-u0001',
+          report: '已绑定账号「本机-ai-u0001」' });
   };
   h.api.workbuddy_ai_monitor = () => new Promise(() => {});
   h.el('wbaiBindName').value = '   ';
   fire(h, h.el('wbaiBindForm'), 'submit');
-  await flush(2);
-  assert.strictEqual(calls.length, 0, '空备注名不应调用后台');
-  assert.strictEqual(h.el('wbaiBindError').textContent,
-    '请输入账号备注名（例如：主号 / 小号 1）');
-  assert.strictEqual(dialog.open, true);
+  await flush();
+  assert.deepStrictEqual(calls, [['bind', '']],
+    '空备注名应自动识别本机登录态并生成账号名');
+  assert.strictEqual(dialog.open, false);
+  assert.ok(nodeText(h.el('wbaiLog')).includes(
+    '已绑定 AI 版账号「本机-ai-u0001」：已绑定账号「本机-ai-u0001」'));
+  assert.strictEqual(h.el('btnWbaiBindSave').disabled, false);
+  assert.strictEqual(h.el('btnWbaiBindSave').textContent, '绑定');
 
+  // 自定义备注名仍可手动指定
+  click(h, h.el('btnWbaiBind'));
   h.el('wbaiBindName').value = '主号';
   fire(h, h.el('wbaiBindForm'), 'submit');
   await flush();
-  assert.deepStrictEqual(calls, [['bind', '主号']]);
+  assert.deepStrictEqual(calls, [['bind', ''], ['bind', '主号']]);
   assert.strictEqual(dialog.open, false);
   assert.ok(nodeText(h.el('wbaiLog')).includes('已绑定 AI 版账号「主号」：已保存快照'));
   assert.strictEqual(h.el('btnWbaiBindSave').disabled, false);
@@ -1774,13 +1846,14 @@ async function testWbaiBindDialog() {
   click(h, h.el('btnWbaiBind'));
   assert.ok(h.el('wbaiBindHint').textContent.includes('尚未检测到本机 AI 版登录凭据'));
   h.api.workbuddy_ai_account_action = () => Promise.resolve({
-    ok: false, error: '备注名包含非法字符',
+    ok: false, result: 'NO_AUTH', error: '未找到本机 WorkBuddy AI 版登录凭据',
   });
-  h.el('wbaiBindName').value = 'bad!';
+  h.el('wbaiBindName').value = '';
   fire(h, h.el('wbaiBindForm'), 'submit');
   await flush();
   assert.strictEqual(h.el('wbaiBindDialog').open, true);
-  assert.strictEqual(h.el('wbaiBindError').textContent, '备注名包含非法字符');
+  assert.strictEqual(h.el('wbaiBindError').textContent,
+    '未找到本机 WorkBuddy AI 版登录凭据');
   click(h, h.el('btnWbaiBindCancel'));
   assert.strictEqual(h.el('wbaiBindDialog').open, false);
 
@@ -1823,6 +1896,7 @@ const tests = [
   ['AI 版后端完成事件与日志刷新', testWbaiBackendEvents],
   ['AI 版本月日历与历史按账号筛选', testWbaiCalendarAndHistoryFilter],
   ['AI 版指标详情与导入账号', testWbaiDashboardKvAndImport],
+  ['AI 版本机登录态未绑定也展示账号卡片', testWbaiUnboundLocalAccountCard],
   ['AI 版计划任务状态卡片', testWbaiServiceRendering],
   ['AI 版计划任务操作确认与刷新', testWbaiServiceActions],
   ['AI 版绑定账号弹窗', testWbaiBindDialog],
