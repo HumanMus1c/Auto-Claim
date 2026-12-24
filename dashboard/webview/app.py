@@ -2086,7 +2086,7 @@ class Api:
         """读取 AI 版账号、本月签到历史、本机登录态与日志（不联网）。
 
         每次探测到本机 AI 版登录态都会自动识别并加入账号清单（按 UID 去重：
-        未绑定则新增，凭据变化则刷新快照），无需用户手动填写备注名绑定。
+        未识别则新增，凭据变化则刷新快照），无需手动绑定或填写备注名。
         """
         result = {
             "ok": True,
@@ -2258,8 +2258,8 @@ class Api:
             self._push("wbai_done", event)
 
     def workbuddy_ai_account_action(self, action, name=None):
-        """AI 版多账号管理：bind / use / unbind / accounts。"""
-        if action not in ("bind", "use", "unbind", "accounts"):
+        """AI 版多账号管理：use / unbind / accounts（不提供手动绑定/备注名）。"""
+        if action not in ("use", "unbind", "accounts"):
             return {"ok": False, "error": "未知账号操作：%s" % action}
         if not os.path.isfile(SIGNIN):
             return {"ok": False, "error": "未找到 signin.py"}
@@ -2272,31 +2272,29 @@ class Api:
                 with signin.edition_scope("ai"):
                     if action == "accounts":
                         result = dict(signin.list_accounts(), result="ACCOUNTS")
-                    elif action == "bind":
-                        raw_name = str(name).strip() if name is not None else ""
-                        if raw_name:
-                            result = dict(signin.bind_account(raw_name),
-                                          result="BOUND")
-                        else:
-                            # 备注名留空时按本机登录态自动识别并生成账号名，
-                            # 与监控扫描的自动导入行为保持一致。
-                            auth_file, _looked = signin.find_auth_file("ai")
-                            if not auth_file:
-                                result = {"ok": False, "result": "NO_AUTH",
-                                          "error": "未找到本机 WorkBuddy AI 版登录凭据"}
-                            else:
-                                result = self._wbai_import_auth(signin, auth_file)
                     elif action == "use":
                         result = dict(signin.use_account(name), result="ACTIVE")
+                        hint = result.get("uid") or ""
+                        result["report"] = ("已切换主账号（UID %s）" % hint
+                                            if hint else "已切换主账号")
                     else:
+                        registry = signin.load_registry()
+                        entry = next((item for item in registry["accounts"]
+                                      if item.get("name") == name), None)
+                        hint = (signin._uid_hint(entry.get("uid") or "")
+                                if entry else "")
                         result = dict(signin.unbind_account(name), result="UNBOUND")
+                        result["report"] = (
+                            "已解绑本机 AI 版账号"
+                            + (("（UID %s）" % hint) if hint else "")
+                            + "，还剩 %d 个账号"
+                            % len(signin.list_accounts().get("accounts", [])))
         except Exception as exc:
             report = getattr(exc, "report", None) or "%s: %s" % (
                 type(exc).__name__, exc)
             result = {"ok": False, "error": report,
                       "result": getattr(exc, "result", "ERROR")}
-        if result.get("result") in ("BOUND", "UPDATED", "ACTIVE",
-                                    "UNBOUND", "ACCOUNTS"):
+        if result.get("result") in ("ACTIVE", "UNBOUND", "ACCOUNTS"):
             result.setdefault("ok", True)
             if result.get("result") != "ACCOUNTS":
                 _append_ai_log({"result": result.get("result"),
@@ -2308,11 +2306,11 @@ class Api:
 
     @staticmethod
     def _wbai_import_name(signin, uid, existing_names):
-        """为本机登录态生成不冲突的默认账号名（只含合法字符与脱敏 UID）。"""
+        """用脱敏 UID 生成不冲突的内部账号标识（不写入备注名）。"""
         hint = signin._mask_value(uid)
         compact = "".join(c for c in hint if c.isalnum() or c in "._-")
-        base = ("本机-" + compact) if compact else "本机账号"
-        base = base[:32].rstrip(" .") or "本机账号"
+        compact = compact.lstrip("._-")
+        base = (compact[:32].rstrip(" .")) or "local-account"
         reserved = {str(n).casefold() for n in signin.RESERVED_ACCOUNT_NAMES}
         taken = {str(n).casefold() for n in existing_names}
         candidate = base
@@ -2344,10 +2342,11 @@ class Api:
         return False
 
     def _wbai_import_auth(self, signin, auth_file, always_update=True):
-        """按 UID 去重导入本机 AI 凭据：已有账号刷新快照，否则新增绑定。
+        """按 UID 去重导入本机 AI 凭据：已有账号刷新快照，否则自动添加。
 
         ``always_update=False`` 时，账号快照已与当前凭据一致就保持不变，
-        供监控自动扫描使用，避免反复写盘与刷日志。
+        供监控自动扫描使用，避免反复写盘与刷日志。自动添加只使用脱敏 UID
+        作为内部标识，不写入用户备注名。
         """
         session = signin.load_session_retry(auth_file)
         signin._validate_session(session)
@@ -2355,6 +2354,7 @@ class Api:
             return {"ok": False,
                     "report": "当前本机凭据不是 WorkBuddy AI 版登录态，未导入"}
         uid = str((session.get("account") or {}).get("uid") or "").strip()
+        hint = signin._mask_value(uid) or "-"
         registry = signin.load_registry()
         existing = next((entry for entry in registry["accounts"]
                          if uid and entry.get("uid") == uid), None)
@@ -2369,16 +2369,17 @@ class Api:
                     "uid": signin._uid_hint(uid),
                     "endpoint": existing.get("endpoint") or "",
                     "active": registry.get("active"),
-                    "report": "本机 AI 版登录态已同步为账号「%s」"
-                              % existing["name"],
+                    "report": "本机 AI 版账号（UID %s）已同步" % hint,
                 }
             result = signin.bind_account(existing["name"], source=auth_file, force=True)
-            result = dict(result, ok=True, result="UPDATED", updated=True)
+            result = dict(result, ok=True, result="UPDATED", updated=True,
+                          report="已更新本机 AI 版账号（UID %s）凭据快照" % hint)
         else:
             name = self._wbai_import_name(
                 signin, uid, [entry["name"] for entry in registry["accounts"]])
             result = signin.bind_account(name, source=auth_file)
-            result = dict(result, ok=True, result="BOUND", updated=False)
+            result = dict(result, ok=True, result="BOUND", updated=False,
+                          report="已识别并添加本机 AI 版账号（UID %s）" % hint)
         return result
 
     def _wbai_auto_sync_local(self, signin, local):

@@ -1318,24 +1318,18 @@ class WorkBuddyAIApiTest(WorkBuddyAITestBase):
         self.assertEqual(broken["path"], bad)
         self.assertIn("error", broken)
 
-    def test_account_action_bind_use_unbind_accounts_and_logs(self):
+    def test_account_action_manages_accounts_without_bind(self):
         self.assertEqual(self.api.workbuddy_ai_account_action("bogus", "x"),
                          {"ok": False, "error": "未知账号操作：bogus"})
-        self.assertEqual(self.api.workbuddy_ai_account_action("bind", "   "),
-                         {"ok": False, "result": "NO_AUTH",
-                          "error": "未找到本机 WorkBuddy AI 版登录凭据"})
+        rejected = self.api.workbuddy_ai_account_action("bind", " alice ")
+        self.assertEqual(rejected,
+                         {"ok": False, "error": "未知账号操作：bind"})
+        self.assertFalse(os.path.exists(
+            os.path.join(self.accounts_ai, signin.ACCOUNTS_REGISTRY_NAME)))
 
-        self._ai_source("src1.info", "ai-user-0001")
-        bound = self.api.workbuddy_ai_account_action("bind", " alice ")
-        self.assertTrue(bound["ok"])
-        self.assertEqual(bound["result"], "BOUND")
-        self.assertEqual(bound["account"], "alice")
-        self.assertNotIn("synthetic-token", json.dumps(bound))
-
-        self._ai_source("src2.info", "ai-user-0002")
-        bound2 = self.api.workbuddy_ai_account_action("bind", "bob")
-        self.assertTrue(bound2["ok"])
-        self.assertEqual(bound2["account"], "bob")
+        with signin.edition_scope("ai"):
+            signin.bind_account("alice", self._ai_source("src1.info", "ai-user-0001"))
+            signin.bind_account("bob", self._ai_source("src2.info", "ai-user-0002"))
 
         accounts = self.api.workbuddy_ai_account_action("accounts")
         self.assertTrue(accounts["ok"])
@@ -1343,35 +1337,34 @@ class WorkBuddyAIApiTest(WorkBuddyAITestBase):
         self.assertEqual(accounts["count"], 2)
         self.assertEqual(accounts["directory"], self.accounts_ai)
         self.assertEqual(accounts["active"], "alice")
+        self.assertNotIn("synthetic-token", json.dumps(accounts))
 
         used = self.api.workbuddy_ai_account_action("use", "bob")
         self.assertTrue(used["ok"])
         self.assertEqual(used["result"], "ACTIVE")
         self.assertEqual(used["active"], "bob")
+        self.assertIn("UID ai-user-…", used["report"])
+        self.assertNotIn("bob", used["report"])
 
         unbound = self.api.workbuddy_ai_account_action("unbind", "bob")
         self.assertTrue(unbound["ok"])
         self.assertEqual(unbound["result"], "UNBOUND")
         self.assertEqual(unbound["active"], "alice")
+        self.assertIn("UID ai-user-…", unbound["report"])
+        self.assertNotIn("bob", unbound["report"])
 
         with open(self.ai_log, "r", encoding="utf-8") as fh:
             ai_lines = [line for line in fh.read().splitlines() if line]
-        self.assertEqual(len(ai_lines), 4)
-        self.assertIn('"result": "BOUND"', ai_lines[0])
-        self.assertIn('"result": "ACTIVE"', ai_lines[2])
-        self.assertIn('"result": "UNBOUND"', ai_lines[3])
+        self.assertEqual(len(ai_lines), 2)
+        self.assertIn('"result": "ACTIVE"', ai_lines[0])
+        self.assertIn('"result": "UNBOUND"', ai_lines[1])
         with open(app._log_path(), "r", encoding="utf-8") as fh:
             run_log = fh.read()
-        self.assertIn("WorkBuddy AI 账号 bind：", run_log)
         self.assertIn("WorkBuddy AI 账号 use：", run_log)
+        self.assertIn("WorkBuddy AI 账号 unbind：", run_log)
+        self.assertNotIn("WorkBuddy AI 账号 bind：", run_log)
         self.assertFalse(os.path.exists(
             os.path.join(self.accounts_cn, signin.ACCOUNTS_REGISTRY_NAME)))
-
-        del os.environ["WORKBUDDY_AI_AUTH_FILE"]
-        failed = self.api.workbuddy_ai_account_action("bind", "carol")
-        self.assertFalse(failed["ok"])
-        self.assertEqual(failed["result"], "NO_AUTH")
-        self.assertIn("error", failed)
 
         self.api._wbai_busy = True
         blocked = self.api.workbuddy_ai_account_action("accounts")
@@ -1592,16 +1585,20 @@ class WorkBuddyAIApiTest(WorkBuddyAITestBase):
         self.assertEqual(len(data["accounts"]), 1)
         row = data["accounts"][0]
         self.assertNotIn("local", row)
-        self.assertEqual(row["name"], "本机-ai-u0001")
+        self.assertEqual(row["name"], "ai-u0001")
         self.assertEqual(row["uid"], "ai-user-…")
         self.assertTrue(row["active"])
         self.assertEqual(row["month_days"], 1)
         self.assertEqual(row["days"][0]["credit"], 75)
-        self.assertEqual(data["active"], "本机-ai-u0001")
-        self.assertEqual(data["today_checked"], ["本机-ai-u0001"])
+        self.assertEqual(data["active"], "ai-u0001")
+        self.assertEqual(data["today_checked"], ["ai-u0001"])
         self.assertEqual(data["today_count"], 1)
         self.assertEqual(data["local_sync"]["result"], "BOUND")
-        self.assertEqual(data["local_sync"]["account"], "本机-ai-u0001")
+        self.assertEqual(data["local_sync"]["account"], "ai-u0001")
+        self.assertEqual(data["local_sync"]["report"],
+                         "已识别并添加本机 AI 版账号（UID ai-u…0001）")
+        self.assertNotIn("已绑定账号", data["local_sync"]["report"])
+        self.assertNotIn("本机-", data["local_sync"]["report"])
         self.assertTrue(any('"result": "BOUND"' in line
                             for line in data["log"]["lines"]))
         self.assertEqual(data["history"]["accounts"][0]["name"], row["name"])
@@ -1611,7 +1608,7 @@ class WorkBuddyAIApiTest(WorkBuddyAITestBase):
             listed = signin.list_accounts()
             history = signin.checkin_history()
         self.assertEqual(listed["count"], 1)
-        self.assertEqual(listed["active"], "本机-ai-u0001")
+        self.assertEqual(listed["active"], "ai-u0001")
         self.assertEqual(history["accounts"][0]["count"], 1)
         self.assertFalse(os.path.exists(
             os.path.join(self.accounts_cn, signin.ACCOUNTS_REGISTRY_NAME)))
@@ -1627,7 +1624,7 @@ class WorkBuddyAIApiTest(WorkBuddyAITestBase):
             again = self.api.workbuddy_ai_monitor()
         self.assertEqual(again["local_sync"]["result"], "UNCHANGED")
         self.assertEqual(again["account_count"], 1)
-        self.assertEqual(again["accounts"][0]["name"], "本机-ai-u0001")
+        self.assertEqual(again["accounts"][0]["name"], "ai-u0001")
         with open(self.ai_log, "r", encoding="utf-8") as fh:
             self.assertEqual(fh.read().count('"result": "BOUND"'), 1)
 
@@ -1637,8 +1634,10 @@ class WorkBuddyAIApiTest(WorkBuddyAITestBase):
         with mock.patch.object(app, "_desktop_state", return_value=desktop):
             refreshed = self.api.workbuddy_ai_monitor()
         self.assertEqual(refreshed["local_sync"]["result"], "UPDATED")
-        self.assertEqual(refreshed["local_sync"]["account"], "本机-ai-u0001")
+        self.assertEqual(refreshed["local_sync"]["account"], "ai-u0001")
         self.assertTrue(refreshed["local_sync"]["updated"])
+        self.assertEqual(refreshed["local_sync"]["report"],
+                         "已更新本机 AI 版账号（UID ai-u…0001）凭据快照")
         self.assertEqual(refreshed["account_count"], 1)
         with signin.edition_scope("ai"):
             entry = signin.load_registry()["accounts"][0]
@@ -1650,9 +1649,9 @@ class WorkBuddyAIApiTest(WorkBuddyAITestBase):
         with mock.patch.object(app, "_desktop_state", return_value=desktop):
             second = self.api.workbuddy_ai_monitor()
         self.assertEqual(second["local_sync"]["result"], "BOUND")
-        self.assertEqual(second["local_sync"]["account"], "本机-ai-u0002")
+        self.assertEqual(second["local_sync"]["account"], "ai-u0002")
         self.assertEqual(second["account_count"], 2)
-        self.assertEqual(second["active"], "本机-ai-u0001")
+        self.assertEqual(second["active"], "ai-u0001")
         with signin.edition_scope("ai"):
             self.assertEqual(signin.list_accounts()["count"], 2)
 
@@ -1702,25 +1701,6 @@ class WorkBuddyAIApiTest(WorkBuddyAITestBase):
         self.assertFalse(os.path.exists(
             os.path.join(self.accounts_ai, signin.ACCOUNTS_REGISTRY_NAME)))
 
-    def test_account_action_bind_blank_uses_auto_generated_name(self):
-        missing = self.api.workbuddy_ai_account_action("bind", "   ")
-        self.assertEqual(missing, {"ok": False, "result": "NO_AUTH",
-                                   "error": "未找到本机 WorkBuddy AI 版登录凭据"})
-
-        self._ai_source("blank-bind.info", "ai-user-0001")
-        bound = self.api.workbuddy_ai_account_action("bind", "   ")
-        self.assertTrue(bound["ok"])
-        self.assertEqual(bound["result"], "BOUND")
-        self.assertEqual(bound["account"], "本机-ai-u0001")
-        self.assertNotIn("synthetic-token", json.dumps(bound))
-
-        again = self.api.workbuddy_ai_account_action("bind", "")
-        self.assertTrue(again["ok"])
-        self.assertEqual(again["result"], "UPDATED")
-        self.assertEqual(again["account"], "本机-ai-u0001")
-        with signin.edition_scope("ai"):
-            self.assertEqual(signin.list_accounts()["count"], 1)
-
     def test_import_ai_dedupes_updates_and_merges_unbound_history(self):
         self._ai_source("first.info", "ai-user-0001")
         session = make_session(uid="ai-user-0001")
@@ -1735,15 +1715,20 @@ class WorkBuddyAIApiTest(WorkBuddyAITestBase):
         self.assertEqual(imported["result"], "BOUND")
         self.assertTrue(imported["updated"] is False)
         name = imported["account"]
-        self.assertEqual(name, "本机-ai-u0001")
+        self.assertEqual(name, "ai-u0001")
         self.assertNotIn("synthetic-token", json.dumps(imported))
-        self.assertIn("已绑定账号「本机-ai-u0001」", imported["report"])
+        self.assertIn("已识别并添加本机 AI 版账号（UID ai-u…0001）",
+                      imported["report"])
+        self.assertNotIn("已绑定账号", imported["report"])
+        self.assertNotIn("本机-", imported["report"])
 
         second = self.api.workbuddy_ai_import()
         self.assertTrue(second["ok"])
         self.assertEqual(second["result"], "UPDATED")
         self.assertTrue(second["updated"] is True)
         self.assertEqual(second["account"], name)
+        self.assertIn("已更新本机 AI 版账号（UID ai-u…0001）凭据快照",
+                      second["report"])
         with signin.edition_scope("ai"):
             listed = signin.list_accounts()
             history = signin.checkin_history()
@@ -1759,7 +1744,7 @@ class WorkBuddyAIApiTest(WorkBuddyAITestBase):
         added = self.api.workbuddy_ai_import()
         self.assertTrue(added["ok"])
         self.assertEqual(added["result"], "BOUND")
-        self.assertEqual(added["account"], "本机-ai-u0002")
+        self.assertEqual(added["account"], "ai-u0002")
         with signin.edition_scope("ai"):
             self.assertEqual(signin.list_accounts()["count"], 2)
         self.assertFalse(os.path.exists(
@@ -1789,11 +1774,12 @@ class WorkBuddyAIApiTest(WorkBuddyAITestBase):
         result = self.api.workbuddy_ai_import()
         self.assertTrue(result["ok"])
         self.assertEqual(result["result"], "BOUND")
-        self.assertEqual(result["account"], "本机-ai-u0001")
+        self.assertEqual(result["account"], "ai-u0001")
         self.assertNotIn("synthetic-token", json.dumps(result))
-        self.assertIn("已绑定账号「本机-ai-u0001」", result["report"])
+        self.assertIn("已识别并添加本机 AI 版账号（UID ai-u…0001）",
+                      result["report"])
         with open(app._log_path(), "r", encoding="utf-8") as fh:
-            self.assertIn("WorkBuddy AI 导入账号：已绑定账号「本机-ai-u0001」",
+            self.assertIn("WorkBuddy AI 导入账号：已识别并添加本机 AI 版账号",
                           fh.read())
         with open(self.ai_log, "r", encoding="utf-8") as fh:
             self.assertIn('"result": "BOUND"', fh.read())

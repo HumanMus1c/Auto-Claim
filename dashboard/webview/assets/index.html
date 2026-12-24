@@ -582,7 +582,6 @@
         <div class="pane-tools">
           <span class="growth-updated" id="wbaiAccountsAt">尚未刷新</span>
           <button class="mini-btn" id="btnWbaiImport" title="重新读取本机 AI 版登录态，自动识别并刷新账号">导入账号</button>
-          <button class="mini-btn" id="btnWbaiBind" title="把本机 AI 版当前登录态绑定为独立账号（备注名可留空自动生成）">绑定当前</button>
           <button class="mini-btn" id="btnWbaiAccountsRefresh" title="查询 AI 版当前主号的最新签到状态">刷新状态</button>
         </div>
       </div>
@@ -626,7 +625,7 @@
           <div><dt>今日签到</dt><dd>—</dd></div>
           <div><dt>今日获得</dt><dd>—</dd></div>
           <div><dt>本月签到</dt><dd>—</dd></div>
-          <div><dt>绑定账号</dt><dd>—</dd></div>
+          <div><dt>已识别账号</dt><dd>—</dd></div>
           <div><dt>主账号</dt><dd>—</dd></div>
           <div><dt>本机登录态</dt><dd>—</dd></div>
         </dl>
@@ -669,27 +668,6 @@
     </section>
   </main>
 </div>
-
-<!-- 绑定 WorkBuddy AI 版账号 -->
-<dialog class="modal" id="wbaiBindDialog">
-  <form class="modal-card" id="wbaiBindForm" method="dialog">
-    <div class="modal-head">
-      <h2>绑定 AI 版当前账号</h2>
-      <button class="icon-btn" type="button" id="btnWbaiBindClose" aria-label="关闭">×</button>
-    </div>
-    <p class="modal-hint" id="wbaiBindHint">把本机 WorkBuddy AI 版的当前登录态保存为独立账号快照；请先登录 AI 版桌面端。留空备注名时会自动识别并生成账号名。</p>
-    <label class="field">
-      <span>账号备注名（可选）</span>
-      <input id="wbaiBindName" type="text" maxlength="32" spellcheck="false"
-             placeholder="留空自动生成；例如：主号 / 小号 1（仅中英文、数字、点、下划线、短横线）">
-    </label>
-    <p class="form-error" id="wbaiBindError"></p>
-    <div class="modal-actions">
-      <button class="btn ghost" type="button" id="btnWbaiBindCancel">取消</button>
-      <button class="btn primary" type="submit" id="btnWbaiBindSave">绑定</button>
-    </div>
-  </form>
-</dialog>
 
 <!-- 添加 / 编辑 Trae 账号 -->
 <dialog class="modal" id="traeAccountDialog">
