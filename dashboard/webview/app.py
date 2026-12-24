@@ -2148,14 +2148,14 @@ class Api:
             # 登录态就是计划任务的默认执行凭据，先作为只读账号卡片展示，
             # 避免“侧边栏已签到、账号列表却空白”。
             local_name = ("uid:" + local["uid_masked"]) if local.get("uid_masked") else "current"
-            hist = None
-            for item in history.get("accounts", []):
-                if item.get("key") == local_name or item.get("name") == local_name:
-                    hist = item
-                    break
+            accounts_hist = history.get("accounts", [])
+            hist = next((item for item in accounts_hist
+                         if item.get("key") == local_name
+                         or item.get("name") == local_name), None)
             if hist is None and local.get("uid_masked"):
-                for item in history.get("accounts", []):
-                    if item.get("uid") == local["uid_masked"]:
+                uid_masked = local["uid_masked"]
+                for item in accounts_hist:
+                    if item.get("uid") == uid_masked:
                         hist = item
                         local_name = item.get("name") or item.get("key") or local_name
                         break
@@ -2330,18 +2330,18 @@ class Api:
         """账号快照是否已与本机凭据逐字节一致（避免每次扫描重复写入）。"""
         path = signin.credential_path(entry)
         try:
-            if not os.path.isfile(path):
-                return False
-            if os.path.normcase(os.path.abspath(path)) == os.path.normcase(
-                    os.path.abspath(auth_file)):
-                return True
-            with open(path, "rb") as fh:
-                saved = fh.read()
-            with open(auth_file, "rb") as fh:
-                current = fh.read()
-            return saved == current
+            if os.path.isfile(path):
+                if os.path.normcase(os.path.abspath(path)) == os.path.normcase(
+                        os.path.abspath(auth_file)):
+                    return True
+                with open(path, "rb") as fh:
+                    saved = fh.read()
+                with open(auth_file, "rb") as fh:
+                    current = fh.read()
+                return saved == current
         except OSError:
-            return False
+            pass
+        return False
 
     def _wbai_import_auth(self, signin, auth_file, always_update=True):
         """按 UID 去重导入本机 AI 凭据：已有账号刷新快照，否则新增绑定。
@@ -2383,10 +2383,9 @@ class Api:
 
     def _wbai_auto_sync_local(self, signin, local):
         """探测到本机 AI 登录态后自动识别并写入账号清单（扫描即同步）。"""
-        if not local or not local.get("found") or local.get("error"):
-            return None
-        auth_file = local.get("path")
-        if not auth_file:
+        auth_file = (local or {}).get("path")
+        if (not local or not local.get("found") or local.get("error")
+                or not auth_file):
             return None
         try:
             return self._wbai_import_auth(signin, auth_file, always_update=False)
