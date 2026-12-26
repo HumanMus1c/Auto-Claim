@@ -460,8 +460,11 @@ body {
 
 /* 最小化后的导航图标：贴靠侧边栏底部（靠近窗口下边框），按原顺序排列。
    视觉尺寸与导航标题文字一致（12.5px），用伪元素扩大点击热区。 */
-.side-dock {
+.side-dock-wrap {
   margin-top: auto;
+  position: relative;
+}
+.side-dock {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -470,6 +473,54 @@ body {
   padding: 8px 9px 2px;
 }
 .side-dock:empty { display: none; }
+
+/* 恢复确认气泡：浮在底部图标上方，指向最小化模块入口。 */
+.side-restore-tip {
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  bottom: calc(100% + 8px);
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 6px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  border-radius: 10px;
+  background: var(--surface-2);
+  box-shadow: 0 6px 18px color-mix(in srgb, #000 16%, transparent);
+  box-sizing: border-box;
+  white-space: nowrap;
+}
+.side-restore-tip[hidden] { display: none; }
+.side-restore-tip::after {
+  content: "";
+  position: absolute;
+  left: 18px;
+  bottom: -5px;
+  width: 8px;
+  height: 8px;
+  background: var(--surface-2);
+  border-right: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  transform: rotate(45deg);
+}
+.side-restore-title {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--text);
+}
+.side-restore-yes {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+.side-restore-yes:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 88%, var(--text));
+}
 .side-mini {
   position: relative;
   width: 12.5px;

@@ -173,8 +173,15 @@
       <span><i class="side-dot err" data-state="err"></i>签到失败</span>
       <span><i class="side-dot exception" data-state="exception"></i>异常</span>
     </div>
-    <!-- 最小化到侧边栏底部的导航图标：尺寸与导航标题文字（12.5px）一致。 -->
-    <div class="side-dock" id="sideDock" aria-label="已最小化的导航"></div>
+    <!-- 最小化到侧边栏底部的导航图标与恢复确认气泡：图标尺寸与导航标题文字（12.5px）一致。 -->
+    <div class="side-dock-wrap">
+      <div class="side-restore-tip" id="sideRestoreTip" role="dialog" aria-label="是否恢复模块？" hidden>
+        <span class="side-restore-title">是否恢复模块？</span>
+        <button class="side-confirm-btn side-restore-yes" type="button">确认</button>
+        <button class="side-confirm-btn side-restore-no" type="button">取消</button>
+      </div>
+      <div class="side-dock" id="sideDock" aria-label="已最小化的导航"></div>
+    </div>
   </aside>
 
   <main class="page active" id="page-workbuddy">

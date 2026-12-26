@@ -387,6 +387,27 @@ function boot(options) {
 
   const dock = register('div', 'sideDock', 'side-dock');
 
+  const restoreTipEl = register('div', 'sideRestoreTip', 'side-restore-tip');
+  restoreTipEl.hidden = true;
+  const restoreTipTitle = makeElement('span');
+  restoreTipTitle.className = 'side-restore-title';
+  restoreTipTitle.textContent = '是否恢复模块？';
+  const restoreTipYes = makeElement('button');
+  restoreTipYes.className = 'side-confirm-btn side-restore-yes';
+  restoreTipYes.textContent = '确认';
+  const restoreTipNo = makeElement('button');
+  restoreTipNo.className = 'side-confirm-btn side-restore-no';
+  restoreTipNo.textContent = '取消';
+  restoreTipEl.appendChild(restoreTipTitle);
+  restoreTipEl.appendChild(restoreTipYes);
+  restoreTipEl.appendChild(restoreTipNo);
+  const restoreTip = {
+    tip: restoreTipEl,
+    title: restoreTipTitle,
+    yes: restoreTipYes,
+    no: restoreTipNo,
+  };
+
   const mains = {};
   function installPage(page, html) {
     const main = register('main', 'page-' + page, 'page');
@@ -569,6 +590,7 @@ function boot(options) {
     main: (page) => mains[page],
     tab: (page) => tabs.find((t) => t.dataset.page === page),
     confirm: (page) => confirms[page],
+    restoreTip,
     tabs,
     dock,
     minis: () => dock.children.slice(),
@@ -848,6 +870,105 @@ function testMinimizeConfirmCancelEscapeAndSwitch() {
   assert.strictEqual(h.confirm('workbuddy-ai').panel.hidden, true);
 }
 
+function testRestoreConfirmBubbleInteractions() {
+  const h = boot();
+  const tip = h.restoreTip;
+  assert.strictEqual(tip.tip.hidden, true);
+  assert.strictEqual(tip.title.textContent, '是否恢复模块？');
+  assert.deepStrictEqual(tip.tip.children.map((c) => c.textContent),
+    ['是否恢复模块？', '确认', '取消']);
+  assert.strictEqual(stateOf(h, 'PENDING_RESTORE_PAGE'), null);
+
+  h.context.minimizePage('qoder');
+  h.context.minimizePage('trae');
+  assert.strictEqual(stateOf(h, 'CURRENT_PAGE'), 'workbuddy');
+  const qoderMini = h.minis().find((m) => m.dataset.page === 'qoder');
+  const traeMini = h.minis().find((m) => m.dataset.page === 'trae');
+  assert.ok(qoderMini && traeMini);
+  assert.strictEqual(h.dock.children.length, 2);
+
+  // 左键点击底部图标：只弹出气泡，不立刻恢复
+  const ev = click(h, qoderMini);
+  assert.strictEqual(ev.defaultPrevented, true);
+  assert.strictEqual(tip.tip.hidden, false);
+  assert.strictEqual(stateOf(h, 'PENDING_RESTORE_PAGE'), 'qoder');
+  assert.strictEqual(tip.no._focused, true, '默认聚焦【取消】');
+  assert.strictEqual(stateOf(h, 'MIN_PAGES.qoder'), true);
+  assert.strictEqual(h.tab('qoder').hidden, true);
+  assert.strictEqual(h.main('qoder').innerHTML, '');
+  assert.strictEqual(h.minis().length, 2);
+
+  // 点击【取消】：保持最小化，焦点回到被点击的图标
+  click(h, tip.no);
+  assert.strictEqual(tip.tip.hidden, true);
+  assert.strictEqual(stateOf(h, 'PENDING_RESTORE_PAGE'), null);
+  assert.strictEqual(stateOf(h, 'MIN_PAGES.qoder'), true);
+  assert.strictEqual(qoderMini._focused, true);
+  assert.strictEqual(h.minis().length, 2);
+
+  // 右键同样弹出确认气泡，确认前不恢复
+  const ev2 = fire(h, qoderMini, 'contextmenu');
+  assert.strictEqual(ev2.defaultPrevented, true);
+  assert.strictEqual(tip.tip.hidden, false);
+  assert.strictEqual(stateOf(h, 'PENDING_RESTORE_PAGE'), 'qoder');
+  assert.strictEqual(stateOf(h, 'CURRENT_PAGE'), 'workbuddy');
+
+  // 点击气泡外部区域取消
+  h.el('themeMenu').hidden = true;
+  fire(h, h.document, 'click', { target: h.main('workbuddy') });
+  assert.strictEqual(tip.tip.hidden, true);
+  assert.strictEqual(stateOf(h, 'PENDING_RESTORE_PAGE'), null);
+  assert.strictEqual(stateOf(h, 'MIN_PAGES.qoder'), true);
+
+  // Esc 取消并把焦点还给图标
+  click(h, qoderMini);
+  fire(h, h.document, 'keydown', { key: 'Escape' });
+  assert.strictEqual(tip.tip.hidden, true);
+  assert.strictEqual(stateOf(h, 'PENDING_RESTORE_PAGE'), null);
+  assert.strictEqual(qoderMini._focused, true);
+
+  // 点击气泡本身不关闭；点击另一个最小化图标切换待恢复目标
+  click(h, qoderMini);
+  fire(h, h.document, 'click', { target: tip.title });
+  assert.strictEqual(tip.tip.hidden, false);
+  assert.strictEqual(stateOf(h, 'PENDING_RESTORE_PAGE'), 'qoder');
+  click(h, traeMini);
+  assert.strictEqual(tip.tip.hidden, false);
+  assert.strictEqual(stateOf(h, 'PENDING_RESTORE_PAGE'), 'trae');
+  assert.strictEqual(tip.no._focused, true);
+
+  // 待恢复期间左键点击导航卡片：关闭气泡并正常切页，不恢复最小化模块
+  click(h, h.tab('workbuddy-ai'));
+  assert.strictEqual(tip.tip.hidden, true);
+  assert.strictEqual(stateOf(h, 'PENDING_RESTORE_PAGE'), null);
+  assert.strictEqual(stateOf(h, 'CURRENT_PAGE'), 'workbuddy-ai');
+  assert.strictEqual(stateOf(h, 'MIN_PAGES.trae'), true);
+  assert.strictEqual(stateOf(h, 'MIN_PAGES.qoder'), true);
+
+  // 右键确认气泡本身不触发浏览器菜单
+  const tipEv = fire(h, tip.tip, 'contextmenu');
+  assert.strictEqual(tipEv.defaultPrevented, true);
+
+  // 点击【确认】：恢复对应模块并切回该页面
+  click(h, traeMini);
+  assert.strictEqual(tip.tip.hidden, false);
+  click(h, tip.yes);
+  assert.strictEqual(tip.tip.hidden, true);
+  assert.strictEqual(stateOf(h, 'PENDING_RESTORE_PAGE'), null);
+  assert.strictEqual(stateOf(h, 'MIN_PAGES.trae'), undefined);
+  assert.strictEqual(stateOf(h, 'CURRENT_PAGE'), 'trae');
+  assert.strictEqual(h.tab('trae').hidden, false);
+  assert.strictEqual(h.tab('trae').classList.contains('active'), true);
+  assert.strictEqual(h.main('trae').hidden, false);
+  assert.ok(h.main('trae').innerHTML.includes('btnTraeRefresh'));
+  assert.strictEqual(h.minis().some((m) => m.dataset.page === 'trae'), false);
+  assert.strictEqual(h.minis().length, 1);
+
+  // 未处于待确认状态时 confirmRestorePage 不生效
+  assert.strictEqual(h.context.confirmRestorePage('qoder'), false);
+  assert.strictEqual(stateOf(h, 'MIN_PAGES.qoder'), true);
+}
+
 async function testMinimizeCurrentSwitchesAndWorkbuddyRestores() {
   const h = boot();
   const calls = { wbai: 0, wbaiSvc: 0, service: 0 };
@@ -882,7 +1003,29 @@ async function testMinimizeCurrentSwitchesAndWorkbuddyRestores() {
 
   const mini = h.minis()[0];
   assert.strictEqual(mini.dataset.page, 'workbuddy');
+  const tip = h.restoreTip;
+  assert.strictEqual(tip.tip.hidden, true);
+  // 点击底部最小化图标：只弹出恢复确认气泡，不直接恢复
   click(h, mini);
+  assert.strictEqual(tip.tip.hidden, false);
+  assert.strictEqual(stateOf(h, 'PENDING_RESTORE_PAGE'), 'workbuddy');
+  assert.strictEqual(stateOf(h, 'CURRENT_PAGE'), 'workbuddy-ai',
+    '确认前不应恢复或切页');
+  assert.strictEqual(stateOf(h, 'MIN_PAGES.workbuddy'), true);
+  assert.strictEqual(h.tab('workbuddy').hidden, true);
+  assert.strictEqual(h.el('actionHint'), null, '确认前页面仍保持清理状态');
+  // 取消后保持最小化
+  click(h, tip.no);
+  assert.strictEqual(tip.tip.hidden, true);
+  assert.strictEqual(stateOf(h, 'PENDING_RESTORE_PAGE'), null);
+  assert.strictEqual(stateOf(h, 'MIN_PAGES.workbuddy'), true);
+  assert.strictEqual(h.tab('workbuddy').hidden, true);
+  // 再次点击并确认后才恢复
+  click(h, mini);
+  assert.strictEqual(tip.tip.hidden, false);
+  click(h, tip.yes);
+  assert.strictEqual(tip.tip.hidden, true);
+  assert.strictEqual(stateOf(h, 'PENDING_RESTORE_PAGE'), null);
   assert.strictEqual(stateOf(h, 'CURRENT_PAGE'), 'workbuddy');
   assert.strictEqual(h.tab('workbuddy').hidden, false);
   assert.strictEqual(h.main('workbuddy').hidden, false);
@@ -977,11 +1120,18 @@ async function testQoderCleanupRestoreAndStaleCallbacks() {
   assert.strictEqual(stateOf(h, 'QODER_SVC_REFRESHING'), false);
   assert.strictEqual(h.main('qoder').children.length, 0);
 
-  // 右键底部图标恢复 → 重建 DOM、重新绑定事件、重新拉取数据
+  // 右键底部图标同样弹出确认气泡；点击【确认】后才恢复并重建页面
   const mini = h.minis().find((m) => m.dataset.page === 'qoder');
   assert.ok(mini);
   const ev = fire(h, mini, 'contextmenu');
   assert.strictEqual(ev.defaultPrevented, true);
+  assert.strictEqual(h.restoreTip.tip.hidden, false);
+  assert.strictEqual(stateOf(h, 'PENDING_RESTORE_PAGE'), 'qoder');
+  assert.strictEqual(stateOf(h, 'CURRENT_PAGE'), 'trae');
+  assert.strictEqual(h.tab('qoder').hidden, true);
+  click(h, h.restoreTip.yes);
+  assert.strictEqual(h.restoreTip.tip.hidden, true);
+  assert.strictEqual(stateOf(h, 'PENDING_RESTORE_PAGE'), null);
   assert.strictEqual(stateOf(h, 'CURRENT_PAGE'), 'qoder');
   assert.strictEqual(h.tab('qoder').hidden, false);
   assert.ok(h.main('qoder').innerHTML.includes('btnQoderRefresh'));
@@ -1230,11 +1380,24 @@ function testStaticAssetsForIconsAndDock() {
   assert.ok(miniImgRule, 'CSS 应定义 .side-mini img');
   assert.ok(/width:\s*12\.5px/.test(miniImgRule[1]));
   assert.ok(/height:\s*12\.5px/.test(miniImgRule[1]));
+  const dockWrapRule = /\.side-dock-wrap\s*\{([^}]*)\}/.exec(css);
+  assert.ok(dockWrapRule, 'CSS 应定义 .side-dock-wrap');
+  assert.ok(/margin-top:\s*auto/.test(dockWrapRule[1]),
+    '.side-dock-wrap 应贴靠侧边栏底部');
+  assert.ok(/position:\s*relative/.test(dockWrapRule[1]));
   const dockRule = /\.side-dock\s*\{([^}]*)\}/.exec(css);
   assert.ok(dockRule, 'CSS 应定义 .side-dock');
-  assert.ok(/margin-top:\s*auto/.test(dockRule[1]),
-    '.side-dock 应贴靠侧边栏底部');
   assert.ok(/\.side-dock:empty\s*\{\s*display:\s*none/.test(css));
+  // 底部最小化图标的恢复确认气泡
+  const restoreTipRule = /\.side-restore-tip\s*\{([^}]*)\}/.exec(css);
+  assert.ok(restoreTipRule, 'CSS 应定义 .side-restore-tip');
+  assert.ok(/position:\s*absolute/.test(restoreTipRule[1]));
+  assert.ok(/bottom:\s*calc\(100% \+ 8px\)/.test(restoreTipRule[1]),
+    '恢复气泡应浮在底部图标上方');
+  assert.ok(/display:\s*flex/.test(restoreTipRule[1]));
+  assert.ok(/\.side-restore-tip\[hidden\]\s*\{\s*display:\s*none/.test(css));
+  assert.ok(/\.side-restore-title\s*\{/.test(css));
+  assert.ok(/\.side-restore-yes\s*\{/.test(css));
   assert.ok(/\.side-tab\[hidden\]\s*\{\s*display:\s*none/.test(css));
   const badgeIconRule = /\.side-badge img\s*\{([^}]*)\}/.exec(css);
   assert.ok(badgeIconRule, '侧边栏徽章应支持图标');
@@ -1287,6 +1450,18 @@ function testStaticAssetsForIconsAndDock() {
   const dockPos = html.indexOf('id="sideDock"');
   assert.ok(dockPos > asideStart && dockPos < asideEnd,
     '底部图标容器应在侧边栏 aside 内');
+  assert.strictEqual((html.match(/id="sideRestoreTip"/g) || []).length, 1);
+  assert.strictEqual((html.match(/>是否恢复模块？</g) || []).length, 1);
+  const tipPos = html.indexOf('id="sideRestoreTip"');
+  assert.ok(tipPos > html.indexOf('class="side-legend"') && tipPos < dockPos,
+    '恢复确认气泡应位于侧边栏底部图标上方');
+  const restorePanel = (/<div class="side-restore-tip"[\s\S]*?<\/div>/.exec(html) || [''])[0];
+  assert.ok(/\bhidden>/.test(restorePanel), '恢复气泡默认应隐藏');
+  const rTitle = restorePanel.indexOf('是否恢复模块？');
+  const rYes = restorePanel.indexOf('>确认<');
+  const rNo = restorePanel.indexOf('>取消<');
+  assert.ok(rTitle >= 0 && rYes > rTitle && rNo > rYes,
+    '恢复气泡内应为 标题 → 确认 → 取消');
   PAGES.forEach((page) => {
     assert.ok(html.includes('id="page-' + page + '"'));
     assert.ok(html.includes('data-page="' + page + '"'));
@@ -1336,6 +1511,7 @@ async function main() {
     ['平台图标注入与字母降级', testIconInjectionAndFallback],
     ['右键二次确认后最小化清理页面并按序停靠', testRightClickMinimizeConfirmAndDockOrder],
     ['最小化确认取消、Esc、外部点击与切页', testMinimizeConfirmCancelEscapeAndSwitch],
+    ['最小化入口恢复确认气泡交互', testRestoreConfirmBubbleInteractions],
     ['最小化当前页切换与 WorkBuddy 恢复', testMinimizeCurrentSwitchesAndWorkbuddyRestores],
     ['Qoder 清理、在途回调丢弃与恢复重绑定', testQoderCleanupRestoreAndStaleCallbacks],
     ['全部最小化与 setPage 路由', testAllMinimizedAndSetPageRouting],
