@@ -337,6 +337,7 @@ function boot(options) {
     return node;
   };
 
+  const confirms = {};
   const tabs = PAGES.map((page) => {
     const tab = register('button', 'side' + page.replace(/(^|-)([a-z])/g,
       (m, dash, ch) => ch.toUpperCase()), 'side-tab' + (page === 'workbuddy' ? ' active' : ''));
@@ -347,6 +348,30 @@ function boot(options) {
       : page === 'qoder' ? ' q' : page === 'trae' ? ' t' : '');
     badge.textContent = BADGE_LETTER[page];
     tab.appendChild(badge);
+
+    const item = makeElement('div');
+    item.className = 'side-item';
+    item.dataset.sideItem = page;
+    item.appendChild(tab);
+
+    const panel = makeElement('div');
+    panel.className = 'side-confirm';
+    panel.dataset.page = page;
+    panel.hidden = true;
+    const title = makeElement('span');
+    title.className = 'side-confirm-title';
+    title.textContent = '是否最小化？';
+    const yes = makeElement('button');
+    yes.className = 'side-confirm-btn side-confirm-yes';
+    yes.textContent = '确认';
+    const no = makeElement('button');
+    no.className = 'side-confirm-btn side-confirm-no';
+    no.textContent = '取消';
+    panel.appendChild(title);
+    panel.appendChild(yes);
+    panel.appendChild(no);
+    item.appendChild(panel);
+    confirms[page] = { item, panel, title, yes, no };
     return tab;
   });
 
@@ -543,6 +568,7 @@ function boot(options) {
     el: (id) => elements[id] || null,
     main: (page) => mains[page],
     tab: (page) => tabs.find((t) => t.dataset.page === page),
+    confirm: (page) => confirms[page],
     tabs,
     dock,
     minis: () => dock.children.slice(),
@@ -573,6 +599,19 @@ function fire(h, target, type, extra) {
 
 function click(h, target) {
   return fire(h, target, 'click');
+}
+
+/* 模拟右键导航后点击卡片上的【确认】完成最小化。 */
+function confirmMinimize(h, page) {
+  const c = h.confirm(page);
+  assert.ok(c, page + ' 应有二次确认条');
+  assert.strictEqual(c.panel.hidden, true, '确认条初始应隐藏');
+  const ev = fire(h, h.tab(page), 'contextmenu');
+  assert.strictEqual(ev.defaultPrevented, true);
+  assert.strictEqual(c.panel.hidden, false, page + ' 右键后应显示确认条');
+  assert.strictEqual(c.item.classList.contains('confirming'), true);
+  click(h, c.yes);
+  return c;
 }
 
 async function flush(times) {
@@ -666,15 +705,54 @@ function testIconInjectionAndFallback() {
   assert.strictEqual(minis[1].textContent, 'Q');
 }
 
-function testRightClickMinimizeClearsPageAndKeepsDockOrder() {
+function testRightClickMinimizeConfirmAndDockOrder() {
   const h = boot();
   assert.strictEqual(stateOf(h, 'CURRENT_PAGE'), 'workbuddy');
   assert.strictEqual(h.dock.children.length, 0);
   assert.ok(h.main('qoder').innerHTML.includes('btnQoderRefresh'));
 
   const qoderTab = h.tab('qoder');
+  const qoderConfirm = h.confirm('qoder');
+  assert.strictEqual(qoderConfirm.panel.hidden, true);
+  assert.strictEqual(qoderConfirm.item.classList.contains('confirming'), false);
+
+  // 右键只展开确认条，不直接最小化
   const ev = fire(h, qoderTab, 'contextmenu');
   assert.strictEqual(ev.defaultPrevented, true);
+  assert.strictEqual(stateOf(h, 'PENDING_MIN_PAGE'), 'qoder');
+  assert.strictEqual(qoderConfirm.panel.hidden, false);
+  assert.strictEqual(qoderConfirm.item.classList.contains('confirming'), true);
+  assert.strictEqual(qoderConfirm.title.textContent, '是否最小化？');
+  assert.deepStrictEqual(qoderConfirm.panel.children.map((c) => c.textContent),
+    ['是否最小化？', '确认', '取消']);
+  assert.strictEqual(qoderConfirm.no._focused, true, '默认聚焦【取消】');
+  assert.strictEqual(stateOf(h, 'CURRENT_PAGE'), 'workbuddy');
+  assert.ok(!stateOf(h, 'MIN_PAGES.qoder'));
+  assert.strictEqual(qoderTab.hidden, false);
+  assert.strictEqual(qoderConfirm.item.hidden, false);
+  assert.strictEqual(h.minis().length, 0);
+  assert.ok(h.main('qoder').innerHTML.includes('btnQoderRefresh'));
+  assert.ok(h.el('btnQoderRefresh'));
+
+  // 点击【取消】：关闭确认条，页面与导航保持原样
+  click(h, qoderConfirm.no);
+  assert.strictEqual(stateOf(h, 'PENDING_MIN_PAGE'), null);
+  assert.strictEqual(qoderConfirm.panel.hidden, true);
+  assert.strictEqual(qoderConfirm.item.classList.contains('confirming'), false);
+  assert.strictEqual(qoderTab._focused, true, '取消后焦点回到导航卡片');
+  assert.ok(!stateOf(h, 'MIN_PAGES.qoder'));
+  assert.strictEqual(h.minis().length, 0);
+  assert.ok(h.main('qoder').innerHTML.includes('btnQoderRefresh'));
+  assert.ok(h.el('btnQoderRefresh'));
+
+  // 再次右键并点击【确认】：真正最小化并清理页面
+  fire(h, qoderTab, 'contextmenu');
+  assert.strictEqual(qoderConfirm.panel.hidden, false);
+  click(h, qoderConfirm.yes);
+  assert.strictEqual(stateOf(h, 'PENDING_MIN_PAGE'), null);
+  assert.strictEqual(qoderConfirm.panel.hidden, true);
+  assert.strictEqual(qoderConfirm.item.classList.contains('confirming'), false);
+  assert.strictEqual(qoderConfirm.item.hidden, true);
   assert.strictEqual(stateOf(h, 'CURRENT_PAGE'), 'workbuddy',
     '最小化非当前页不应切换当前页');
   assert.strictEqual(qoderTab.hidden, true);
@@ -689,28 +767,85 @@ function testRightClickMinimizeClearsPageAndKeepsDockOrder() {
   assert.ok(mini.title.includes('Qoder CN') && mini.title.includes('已最小化'));
   assert.ok(String(mini.getAttribute('aria-label')).includes('已最小化'));
 
-  // 隐藏后的 tab 左键点击无效；重复右键最小化无副作用
+  // 隐藏后的 tab 左键点击无效；对已最小化项重复右键无副作用
   fire(h, qoderTab, 'click');
   assert.strictEqual(stateOf(h, 'CURRENT_PAGE'), 'workbuddy');
   fire(h, qoderTab, 'contextmenu');
+  assert.strictEqual(qoderConfirm.panel.hidden, true);
   assert.strictEqual(h.dock.children.length, 1);
 
-  // 乱序最小化，底部图标仍按 workbuddy → workbuddy-ai → qoder → trae 顺序排列
-  fire(h, h.tab('trae'), 'contextmenu');
-  fire(h, h.tab('workbuddy-ai'), 'contextmenu');
+  // 乱序最小化（每次均需确认），底部图标仍按 workbuddy → workbuddy-ai → qoder → trae 顺序排列
+  confirmMinimize(h, 'trae');
+  confirmMinimize(h, 'workbuddy-ai');
   assert.deepStrictEqual(h.minis().map((m) => m.dataset.page),
     ['workbuddy-ai', 'qoder', 'trae']);
 
   // 最小化最后一个可见页：全部隐藏，CURRENT_PAGE 置空
-  fire(h, h.tab('workbuddy'), 'contextmenu');
+  confirmMinimize(h, 'workbuddy');
   assert.deepStrictEqual(h.minis().map((m) => m.dataset.page), PAGES);
   assert.strictEqual(stateOf(h, 'CURRENT_PAGE'), '');
   PAGES.forEach((page) => {
     assert.strictEqual(h.main(page).hidden, true);
     assert.strictEqual(h.main(page).children.length, 0);
     assert.strictEqual(h.tab(page).hidden, true);
+    assert.strictEqual(h.confirm(page).item.hidden, true);
+    assert.strictEqual(h.confirm(page).panel.hidden, true);
     assert.strictEqual(h.tab(page).classList.contains('active'), false);
   });
+}
+
+function testMinimizeConfirmCancelEscapeAndSwitch() {
+  const h = boot();
+
+  // 同时只允许一个待确认卡片：右键另一个导航会转移确认条
+  fire(h, h.tab('qoder'), 'contextmenu');
+  assert.strictEqual(h.confirm('qoder').panel.hidden, false);
+  fire(h, h.tab('trae'), 'contextmenu');
+  assert.strictEqual(h.confirm('qoder').panel.hidden, true);
+  assert.strictEqual(h.confirm('qoder').item.classList.contains('confirming'), false);
+  assert.strictEqual(h.confirm('trae').panel.hidden, false);
+  assert.strictEqual(stateOf(h, 'PENDING_MIN_PAGE'), 'trae');
+
+  // 同一项重复右键保持展开，不切换状态
+  fire(h, h.tab('trae'), 'contextmenu');
+  assert.strictEqual(h.confirm('trae').panel.hidden, false);
+  assert.strictEqual(stateOf(h, 'PENDING_MIN_PAGE'), 'trae');
+
+  // Esc 取消确认并把焦点还给导航卡片
+  h.el('themeMenu').hidden = true;
+  fire(h, h.document, 'keydown', { key: 'Escape' });
+  assert.strictEqual(stateOf(h, 'PENDING_MIN_PAGE'), null);
+  assert.strictEqual(h.confirm('trae').panel.hidden, true);
+  assert.strictEqual(h.tab('trae')._focused, true);
+  assert.ok(!stateOf(h, 'MIN_PAGES.trae'));
+
+  // 点击确认条外部区域取消确认
+  fire(h, h.tab('workbuddy-ai'), 'contextmenu');
+  assert.strictEqual(stateOf(h, 'PENDING_MIN_PAGE'), 'workbuddy-ai');
+  fire(h, h.document, 'click', { target: h.main('trae') });
+  assert.strictEqual(stateOf(h, 'PENDING_MIN_PAGE'), null);
+  assert.strictEqual(h.confirm('workbuddy-ai').panel.hidden, true);
+
+  // 点击确认条本身不关闭
+  fire(h, h.tab('workbuddy-ai'), 'contextmenu');
+  fire(h, h.document, 'click', { target: h.confirm('workbuddy-ai').title });
+  assert.strictEqual(stateOf(h, 'PENDING_MIN_PAGE'), 'workbuddy-ai');
+  assert.strictEqual(h.confirm('workbuddy-ai').panel.hidden, false);
+
+  // 待确认时左键点击其他导航：取消确认并正常切页
+  click(h, h.tab('qoder'));
+  assert.strictEqual(stateOf(h, 'PENDING_MIN_PAGE'), null);
+  assert.strictEqual(h.confirm('workbuddy-ai').panel.hidden, true);
+  assert.strictEqual(stateOf(h, 'CURRENT_PAGE'), 'qoder');
+  assert.strictEqual(stateOf(h, "MIN_PAGES['workbuddy-ai']"), undefined);
+
+  // 未处于待确认状态时 confirmMinimizePage 不生效
+  assert.strictEqual(h.context.confirmMinimizePage('workbuddy-ai'), false);
+  assert.ok(!stateOf(h, "MIN_PAGES['workbuddy-ai']"));
+  // 右键确认条本身不触发浏览器菜单
+  const panelEv = fire(h, h.confirm('workbuddy-ai').panel, 'contextmenu');
+  assert.strictEqual(panelEv.defaultPrevented, true);
+  assert.strictEqual(h.confirm('workbuddy-ai').panel.hidden, true);
 }
 
 async function testMinimizeCurrentSwitchesAndWorkbuddyRestores() {
@@ -729,8 +864,13 @@ async function testMinimizeCurrentSwitchesAndWorkbuddyRestores() {
     return new Promise(() => {});
   };
 
-  // 最小化当前页 → 切到下一个可见页并加载该页数据
+  // 最小化当前页：右键只显示确认条，确认后才切到下一个可见页并加载该页数据
   fire(h, h.tab('workbuddy'), 'contextmenu');
+  assert.strictEqual(h.confirm('workbuddy').panel.hidden, false);
+  assert.strictEqual(stateOf(h, 'CURRENT_PAGE'), 'workbuddy',
+    '未确认前不应切换页面');
+  assert.strictEqual(calls.wbai, 0);
+  click(h, h.confirm('workbuddy').yes);
   assert.strictEqual(stateOf(h, 'CURRENT_PAGE'), 'workbuddy-ai');
   assert.strictEqual(calls.wbai, 1);
   assert.strictEqual(calls.wbaiSvc, 1);
@@ -766,7 +906,7 @@ async function testMinimizeCurrentSwitchesAndWorkbuddyRestores() {
   assert.strictEqual(h.timers.get(wbSvcTimer).delay, 180000);
 
   // 再次最小化：清理补查 interval 与轮询定时器
-  fire(h, h.tab('workbuddy'), 'contextmenu');
+  confirmMinimize(h, 'workbuddy');
   assert.strictEqual(h.intervals.size, 0, '最小化后应清理 WorkBuddy 补查 interval');
   assert.strictEqual(stateOf(h, 'SVC_TIMER'), null, '最小化后应清理服务状态轮询');
   assert.strictEqual(h.timers.has(wbSvcTimer), false);
@@ -802,8 +942,13 @@ async function testQoderCleanupRestoreAndStaleCallbacks() {
   assert.strictEqual(h.timers.get(firstPoll).delay, 180000);
   const epochBefore = stateOf(h, 'PAGE_EPOCH.qoder');
 
-  // 最小化当前 Qoder 页 → 切到 Trae，清理定时器与页面状态
+  // 最小化当前 Qoder 页：右键待确认期间页面与轮询保持原样，确认后才切到 Trae
   fire(h, h.tab('qoder'), 'contextmenu');
+  assert.strictEqual(h.confirm('qoder').panel.hidden, false);
+  assert.strictEqual(stateOf(h, 'CURRENT_PAGE'), 'qoder');
+  assert.strictEqual(stateOf(h, 'QODER_SVC_TIMER'), firstPoll);
+  assert.ok(h.el('btnQoderRefresh'));
+  click(h, h.confirm('qoder').yes);
   assert.strictEqual(stateOf(h, 'CURRENT_PAGE'), 'trae');
   assert.strictEqual(stateOf(h, 'PAGE_EPOCH.qoder'), epochBefore + 1);
   assert.strictEqual(stateOf(h, 'QODER_SVC_TIMER'), null);
@@ -1096,9 +1241,45 @@ function testStaticAssetsForIconsAndDock() {
   assert.ok(/width:\s*28px/.test(badgeIconRule[1]));
   assert.ok(/height:\s*28px/.test(badgeIconRule[1]));
 
+  // 右键二次确认条：覆盖卡片、横向一行排列、默认隐藏
+  const itemRule = /\.side-item\s*\{([^}]*)\}/.exec(css);
+  assert.ok(itemRule, 'CSS 应定义 .side-item');
+  assert.ok(/position:\s*relative/.test(itemRule[1]));
+  assert.ok(/\.side-item\[hidden\]\s*\{\s*display:\s*none/.test(css));
+  assert.ok(/\.side-item\.confirming\s+\.side-tab\s*\{\s*visibility:\s*hidden/.test(css));
+  const confirmRule = /\.side-confirm\s*\{([^}]*)\}/.exec(css);
+  assert.ok(confirmRule, 'CSS 应定义 .side-confirm');
+  assert.ok(/position:\s*absolute/.test(confirmRule[1]));
+  assert.ok(/display:\s*flex/.test(confirmRule[1]));
+  assert.ok(!/flex-direction:\s*column/.test(confirmRule[1]),
+    '确认条应默认从左到右一行排列');
+  assert.ok(/white-space:\s*nowrap/.test(confirmRule[1]));
+  assert.ok(/\.side-confirm\[hidden\]\s*\{\s*display:\s*none/.test(css));
+  assert.ok(/\.side-confirm-title\s*\{/.test(css));
+  assert.ok(/\.side-confirm-btn\s*\{/.test(css));
+  assert.ok(/\.side-confirm-yes\s*\{/.test(css));
+
   const html = fs.readFileSync(INDEX, 'utf8');
   assert.strictEqual((html.match(/右键最小化到侧边栏底部/g) || []).length, 4,
     '四个导航项都应提示右键最小化');
+  assert.strictEqual((html.match(/class="side-item"/g) || []).length, 4,
+    '四个导航卡片都应有外层容器');
+  assert.strictEqual((html.match(/class="side-confirm"/g) || []).length, 4,
+    '四个导航卡片都应有独立二次确认条');
+  assert.strictEqual((html.match(/>是否最小化？</g) || []).length, 4);
+  assert.strictEqual((html.match(/side-confirm-yes" type="button">确认</g) || []).length, 4);
+  assert.strictEqual((html.match(/side-confirm-no" type="button">取消</g) || []).length, 4);
+  // 每个确认条里标题、确认、取消按从左到右 DOM 顺序排列且默认 hidden
+  const panels = html.match(/<div class="side-confirm"[\s\S]*?<\/div>/g) || [];
+  assert.strictEqual(panels.length, 4, '应能解析出四个确认条');
+  panels.forEach((panel) => {
+    assert.ok(/\bhidden>/.test(panel), '确认条默认应隐藏');
+    const titlePos = panel.indexOf('是否最小化？');
+    const yesPos = panel.indexOf('>确认<');
+    const noPos = panel.indexOf('>取消<');
+    assert.ok(titlePos >= 0 && yesPos > titlePos && noPos > yesPos,
+      '确认条内应为 标题 → 确认 → 取消 从左到右排列');
+  });
   assert.ok(html.includes('id="sideDock"'));
   assert.ok(html.indexOf('id="sideDock"') > html.indexOf('class="side-legend"'));
   const asideStart = html.indexOf('<aside');
@@ -1153,7 +1334,8 @@ async function main() {
   const tests = [
     ['启动 bootstrap 下发图标并初始化页面', testBootAppliesDesktopIcons],
     ['平台图标注入与字母降级', testIconInjectionAndFallback],
-    ['右键最小化清理页面并按序停靠', testRightClickMinimizeClearsPageAndKeepsDockOrder],
+    ['右键二次确认后最小化清理页面并按序停靠', testRightClickMinimizeConfirmAndDockOrder],
+    ['最小化确认取消、Esc、外部点击与切页', testMinimizeConfirmCancelEscapeAndSwitch],
     ['最小化当前页切换与 WorkBuddy 恢复', testMinimizeCurrentSwitchesAndWorkbuddyRestores],
     ['Qoder 清理、在途回调丢弃与恢复重绑定', testQoderCleanupRestoreAndStaleCallbacks],
     ['全部最小化与 setPage 路由', testAllMinimizedAndSetPageRouting],

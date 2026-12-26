@@ -78,6 +78,8 @@ const PAGE_META = {
 };
 const DESKTOP_ICONS = { workbuddy: null, 'workbuddy-ai': null, qoder: null, trae: null };
 const MIN_PAGES = {};
+// 右键导航卡片后进入待确认状态：只有点击卡片上的【确认】才真正最小化。
+let PENDING_MIN_PAGE = null;
 const PAGE_SNAPSHOTS = {};
 const PAGE_BUILT = {};
 const PAGE_EPOCH = { workbuddy: 0, 'workbuddy-ai': 0, qoder: 0, trae: 0 };
@@ -219,11 +221,76 @@ function snapshotPages() {
 function setTabHidden(page, hidden) {
   const tab = findSideTab(page);
   if (!tab) return;
+  const item = sideItemFor(page);
+  if (item) item.hidden = !!hidden;
   tab.hidden = !!hidden;
   if (hidden && tab.classList) tab.classList.remove('active');
   if (typeof tab.setAttribute === 'function') {
     tab.setAttribute('aria-current', hidden ? 'false' : (CURRENT_PAGE === page ? 'page' : 'false'));
   }
+}
+
+/* 导航卡片外层（包含 tab 与其上的二次确认条）。 */
+function sideItemFor(page) {
+  const tab = findSideTab(page);
+  if (!tab) return null;
+  if (typeof tab.closest === 'function') {
+    const item = tab.closest('.side-item');
+    if (item) return item;
+  }
+  const parent = tab.parentNode;
+  if (parent && parent.classList && parent.classList.contains('side-item')) {
+    return parent;
+  }
+  return null;
+}
+
+function sideConfirmFor(page) {
+  const item = sideItemFor(page);
+  if (!item || typeof item.querySelector !== 'function') return null;
+  const panel = item.querySelector('.side-confirm');
+  if (!panel) return null;
+  return {
+    item,
+    panel,
+    yes: typeof panel.querySelector === 'function'
+      ? panel.querySelector('.side-confirm-yes') : null,
+    no: typeof panel.querySelector === 'function'
+      ? panel.querySelector('.side-confirm-no') : null,
+  };
+}
+
+/* 右键导航：只在当前导航卡片上展开【是否最小化？】【确认】【取消】。 */
+function openMinimizeConfirm(page) {
+  if (!PAGE_META[page] || pageMinimized(page)) return false;
+  if (PENDING_MIN_PAGE && PENDING_MIN_PAGE !== page) closeMinimizeConfirm();
+  const refs = sideConfirmFor(page);
+  if (!refs) return false;
+  PENDING_MIN_PAGE = page;
+  if (refs.item.classList) refs.item.classList.add('confirming');
+  refs.panel.hidden = false;
+  // 默认聚焦【取消】，避免一路回车误触确认。
+  if (refs.no && typeof refs.no.focus === 'function') refs.no.focus();
+  return true;
+}
+
+function closeMinimizeConfirm(page) {
+  const target = page || PENDING_MIN_PAGE;
+  if (!target) return false;
+  if (page && PENDING_MIN_PAGE && PENDING_MIN_PAGE !== page) return false;
+  const refs = sideConfirmFor(target);
+  if (refs) {
+    if (refs.item.classList) refs.item.classList.remove('confirming');
+    refs.panel.hidden = true;
+  }
+  if (PENDING_MIN_PAGE === target) PENDING_MIN_PAGE = null;
+  return true;
+}
+
+function confirmMinimizePage(page) {
+  if (PENDING_MIN_PAGE !== page) return false;
+  closeMinimizeConfirm(page);
+  return minimizePage(page);
 }
 
 function bindPageFor(page) {
@@ -390,6 +457,7 @@ function cleanupPage(page) {
 /** 右键侧边栏导航项：隐藏该页并释放页面 DOM / 定时器 / 页面状态。 */
 function minimizePage(page) {
   if (!PAGE_META[page] || pageMinimized(page)) return false;
+  closeMinimizeConfirm(page);
   MIN_PAGES[page] = true;
   setTabHidden(page, true);
   cleanupPage(page);
@@ -7295,14 +7363,41 @@ function bindSideTabs() {
     if (!tab || !tab.dataset) return;
     bindOnce(tab, 'click', () => {
       const page = tab.dataset.page;
+      if (PENDING_MIN_PAGE) closeMinimizeConfirm();
       if (pageMinimized(page)) return;
       setPage(page);
     });
     bindOnce(tab, 'contextmenu', (event) => {
       if (event && typeof event.preventDefault === 'function') event.preventDefault();
       const page = tab.dataset.page;
-      if (PAGE_META[page]) minimizePage(page);
+      if (!PAGE_META[page] || pageMinimized(page)) return;
+      openMinimizeConfirm(page);
     });
+  });
+  PAGE_ORDER.forEach((page) => {
+    const refs = sideConfirmFor(page);
+    if (!refs) return;
+    if (refs.yes) {
+      bindOnce(refs.yes, 'click', (event) => {
+        if (event && typeof event.preventDefault === 'function') event.preventDefault();
+        if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
+        confirmMinimizePage(page);
+      });
+    }
+    if (refs.no) {
+      bindOnce(refs.no, 'click', (event) => {
+        if (event && typeof event.preventDefault === 'function') event.preventDefault();
+        if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
+        closeMinimizeConfirm(page);
+        const tab = findSideTab(page);
+        if (tab && typeof tab.focus === 'function') tab.focus();
+      });
+    }
+    if (refs.panel) {
+      bindOnce(refs.panel, 'contextmenu', (event) => {
+        if (event && typeof event.preventDefault === 'function') event.preventDefault();
+      });
+    }
   });
 }
 
@@ -7322,10 +7417,22 @@ function bindGlobalControls() {
         && !e.target.closest('#themePicker')) {
       setThemeMenu(false);
     }
+    // 点击确认条以外区域即取消最小化确认，避免残留待确认状态。
+    if (PENDING_MIN_PAGE && e && e.target
+        && typeof e.target.closest === 'function'
+        && !e.target.closest('.side-confirm')) {
+      closeMinimizeConfirm();
+    }
   });
   document.addEventListener('keydown', (e) => {
+    if (e && e.key === 'Escape' && PENDING_MIN_PAGE) {
+      const page = PENDING_MIN_PAGE;
+      closeMinimizeConfirm(page);
+      const tab = findSideTab(page);
+      if (tab && typeof tab.focus === 'function') tab.focus();
+    }
     const menu = $('themeMenu');
-    if (e.key !== 'Escape' || !menu || menu.hidden) return;
+    if (!e || e.key !== 'Escape' || !menu || menu.hidden) return;
     setThemeMenu(false);
     const toggle = $('themeToggle');
     if (toggle && typeof toggle.focus === 'function') toggle.focus();

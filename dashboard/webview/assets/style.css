@@ -254,6 +254,16 @@ body {
   color: var(--text-dim);
 }
 
+/* 导航卡片外层：承载卡片本体与其上的二次确认条。 */
+.side-item {
+  position: relative;
+  display: flex;
+  width: 100%;
+  min-width: 0;
+}
+.side-item[hidden] { display: none; }
+.side-item.confirming .side-tab { visibility: hidden; }
+
 .side-tab {
   display: flex;
   align-items: center;
@@ -276,6 +286,56 @@ body {
 .side-tab.active {
   background: color-mix(in srgb, var(--accent) 14%, transparent);
   border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+/* 右键二次确认：标题与【确认】【取消】从左到右排成一行，覆盖在导航卡片上。 */
+.side-confirm {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 0 5px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface-2));
+  box-sizing: border-box;
+  white-space: nowrap;
+}
+.side-confirm[hidden] { display: none; }
+.side-confirm-title {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--text);
+}
+.side-confirm-btn {
+  flex: 0 0 auto;
+  padding: 2px 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 10.5px;
+  line-height: 1.25;
+  cursor: pointer;
+}
+.side-confirm-btn:hover:not(:disabled) { background: var(--surface-2); }
+.side-confirm-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent);
+}
+.side-confirm-yes {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+.side-confirm-yes:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 88%, var(--text));
 }
 
 .side-badge {
