@@ -406,7 +406,10 @@ body {
   opacity: 1;
   transition: opacity .16s ease;
 }
-.side-event-text.is-switching { opacity: 0; }
+.side-event-ghost {
+  pointer-events: none;
+  z-index: 20;
+}
 
 /* 状态图形：五种正式状态共用 16px 圆圈（原 8px 指示器的 2 倍），
    颜色和内部符号都由 SVG 绘制，避免不同字体下的 Unicode 差异。 */

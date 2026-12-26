@@ -1444,7 +1444,7 @@ function testStaticAssetsForIconsAndDock() {
       '确认条内应为 标题 → 确认 → 取消 从左到右排列');
   });
   assert.ok(html.includes('id="sideDock"'));
-  assert.ok(html.indexOf('id="sideDock"') > html.indexOf('class="side-legend"'));
+  assert.ok(html.indexOf('side-legend') < 0, '导航下方状态标注示例应已清理');
   const asideStart = html.indexOf('<aside');
   const asideEnd = html.indexOf('</aside>');
   const dockPos = html.indexOf('id="sideDock"');
@@ -1453,7 +1453,7 @@ function testStaticAssetsForIconsAndDock() {
   assert.strictEqual((html.match(/id="sideRestoreTip"/g) || []).length, 1);
   assert.strictEqual((html.match(/>是否恢复模块？</g) || []).length, 1);
   const tipPos = html.indexOf('id="sideRestoreTip"');
-  assert.ok(tipPos > html.indexOf('class="side-legend"') && tipPos < dockPos,
+  assert.ok(tipPos > asideStart && tipPos < dockPos,
     '恢复确认气泡应位于侧边栏底部图标上方');
   const restorePanel = (/<div class="side-restore-tip"[\s\S]*?<\/div>/.exec(html) || [''])[0];
   assert.ok(/\bhidden>/.test(restorePanel), '恢复气泡默认应隐藏');

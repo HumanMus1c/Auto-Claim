@@ -705,52 +705,116 @@ function sideEventTextKind(hint) {
   return m ? m[1] : '';
 }
 
-/** 状态文案切换：旧文案先渐隐，换上新文案后再渐显；同一目标不重复触发。 */
-function paintSideHint(hint, safe) {
-  const currentText = String(hint.textContent == null ? '' : hint.textContent);
-  const currentKind = sideEventTextKind(hint);
-  const pending = hint.__sideEventPending || null;
-  const shownText = pending ? pending.text : currentText;
-  const shownKind = pending ? pending.kind : currentKind;
+function removeSideEventGhost(ghost) {
+  if (!ghost) return;
+  if (ghost.parentNode && typeof ghost.parentNode.removeChild === 'function') {
+    ghost.parentNode.removeChild(ghost);
+  } else if (typeof ghost.remove === 'function') {
+    ghost.remove();
+  }
+}
 
-  if (shownKind === safe.kind && shownText === safe.text) {
-    if (pending) pending.title = safe.title;
+/** 在旧文案位置叠一层副本，主文案同步换成新内容后再做先渐隐、后渐显。 */
+function createSideEventGhost(hint, text, kind) {
+  if (sideEventMotionReduced()) return null;
+  if (typeof document === 'undefined' || !document.body
+      || typeof document.body.appendChild !== 'function'
+      || typeof hint.cloneNode !== 'function'
+      || typeof hint.getBoundingClientRect !== 'function') return null;
+  let rect = null;
+  try { rect = hint.getBoundingClientRect(); } catch (_) { return null; }
+  if (!rect || !rect.width) return null;
+  if (hint.__sideEventGhost) {
+    removeSideEventGhost(hint.__sideEventGhost);
+    hint.__sideEventGhost = null;
+  }
+  const ghost = hint.cloneNode(true);
+  if (typeof ghost.removeAttribute === 'function') ghost.removeAttribute('id');
+  ghost.className = 'side-event-text side-event-ghost ' + kind;
+  ghost.textContent = text;
+  if (typeof ghost.setAttribute === 'function') {
+    ghost.setAttribute('aria-hidden', 'true');
+  }
+  if (ghost.style) {
+    ghost.style.position = 'fixed';
+    ghost.style.left = rect.left + 'px';
+    ghost.style.top = rect.top + 'px';
+    ghost.style.width = rect.width + 'px';
+    ghost.style.margin = '0';
+    ghost.style.pointerEvents = 'none';
+    ghost.style.zIndex = '20';
+    ghost.style.opacity = '1';
+  }
+  document.body.appendChild(ghost);
+  hint.__sideEventGhost = ghost;
+  return ghost;
+}
+
+function animateSideHintSwap(hint, ghost) {
+  const dropGhost = () => {
+    removeSideEventGhost(ghost);
+    if (hint.__sideEventGhost === ghost) hint.__sideEventGhost = null;
+  };
+  if (sideEventMotionReduced() || typeof hint.animate !== 'function') {
+    dropGhost();
+    return;
+  }
+  if (typeof hint.getAnimations === 'function') {
+    try {
+      hint.getAnimations().forEach((anim) => anim.cancel());
+    } catch (_) {}
+  }
+  let ghostVisible = false;
+  if (ghost && typeof ghost.animate === 'function') {
+    ghostVisible = true;
+    let anim = null;
+    try {
+      anim = ghost.animate(
+        [{ opacity: 1 }, { opacity: 0 }],
+        { duration: SIDE_EVENT_FADE_MS, easing: 'ease', fill: 'forwards' });
+    } catch (_) { ghostVisible = false; }
+    if (anim && anim.finished && typeof anim.finished.then === 'function') {
+      anim.finished.then(dropGhost).catch(dropGhost);
+    } else if (ghostVisible && typeof setTimeout === 'function') {
+      setTimeout(dropGhost, SIDE_EVENT_FADE_MS + 40);
+    } else {
+      dropGhost();
+      ghostVisible = false;
+    }
+  } else {
+    dropGhost();
+  }
+  try {
+    hint.animate(
+      [{ opacity: 0 }, { opacity: 1 }],
+      {
+        duration: SIDE_EVENT_FADE_MS,
+        delay: ghostVisible ? SIDE_EVENT_FADE_MS : 0,
+        easing: 'ease',
+        fill: 'backwards',
+      });
+  } catch (_) {}
+}
+
+/** 状态文案切换：DOM 同步更新；可见过渡是旧文案渐隐、新文案渐显。 */
+function paintSideHint(hint, safe) {
+  const previousText = String(hint.textContent == null ? '' : hint.textContent);
+  const previousKind = sideEventTextKind(hint);
+  if (previousKind === safe.kind && previousText === safe.text) {
     hint.title = safe.title;
     if (typeof hint.setAttribute === 'function') {
       hint.setAttribute('data-state', safe.kind);
     }
     return;
   }
-
-  if (hint.__sideEventTimer) {
-    clearTimeout(hint.__sideEventTimer);
-    hint.__sideEventTimer = null;
+  const ghost = createSideEventGhost(hint, previousText, previousKind);
+  hint.textContent = safe.text;
+  hint.title = safe.title;
+  hint.className = 'side-event-text ' + safe.kind;
+  if (typeof hint.setAttribute === 'function') {
+    hint.setAttribute('data-state', safe.kind);
   }
-  const seq = (hint.__sideEventSeq || 0) + 1;
-  hint.__sideEventSeq = seq;
-  const target = { kind: safe.kind, text: safe.text, title: safe.title };
-  hint.__sideEventPending = target;
-
-  const apply = () => {
-    if (hint.__sideEventSeq !== seq) return;
-    hint.__sideEventTimer = null;
-    hint.__sideEventPending = null;
-    hint.textContent = target.text;
-    hint.title = target.title;
-    hint.className = 'side-event-text ' + target.kind;
-    if (typeof hint.setAttribute === 'function') {
-      hint.setAttribute('data-state', target.kind);
-    }
-  };
-
-  if (sideEventMotionReduced() || typeof setTimeout !== 'function') {
-    apply();
-    return;
-  }
-  if (hint.classList && typeof hint.classList.add === 'function') {
-    hint.classList.add('is-switching');
-  }
-  hint.__sideEventTimer = setTimeout(apply, SIDE_EVENT_FADE_MS);
+  animateSideHintSwap(hint, ghost);
 }
 
 /** 同时落图形、颜色、事件文案，避免任何一处单独更新后与其它位置不一致。 */

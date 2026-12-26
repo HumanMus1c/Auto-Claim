@@ -420,7 +420,7 @@ function testWbaiMultiAccountSidebarStates() {
   assert.strictEqual(got.title, '1 个 AI 版账号凭据不可用');
 }
 
-/* 图例和实际颜色必须对得上：五种状态使用同一套 SVG 图形。 */
+/* 状态样式与真实图形颜色保持一致；图例已清理，状态文案预留两行并带渐隐渐显过渡。 */
 function testLegendMatchesDotColors() {
   const css = fs.readFileSync(path.join(__dirname, 'assets', 'style.css'), 'utf8');
   const html = fs.readFileSync(path.join(__dirname, 'assets', 'index.html'), 'utf8');
@@ -449,12 +449,16 @@ function testLegendMatchesDotColors() {
     && app.indexOf('M5.5 5.5l5 5') >= 0,
   '五种状态内部符号必须由 SVG 路径绘制');
 
-  ['签到成功', '未登录', '未安装', '签到失败', '异常'].forEach((label) => {
-    assert.ok(html.indexOf('>' + label + '<') >= 0,
-      '图例缺少「' + label + '」');
-  });
-  assert.ok(html.indexOf('黄点') < 0, '新图例不再使用黄点描述');
-  assert.ok(html.indexOf('>可用<') < 0, '旧「可用」图例应被签到成功取代');
+  assert.ok(html.indexOf('side-legend') < 0, '导航下方的状态标注示例应已清理');
+  assert.ok(html.indexOf('WorkBuddy AI（国际）') >= 0,
+    '模块导航应显示 WorkBuddy AI（国际）');
+  assert.ok(/\.side-event-text\s*\{[^}]*min-height:\s*2\.7em/.test(css),
+    '状态文案必须统一预留两行高度');
+  assert.ok(/\.side-event-text\s*\{[^}]*transition:\s*opacity/.test(css),
+    '状态文案变化需要透明度过渡');
+  assert.ok(app.indexOf('side-event-ghost') >= 0
+    && app.indexOf('animateSideHintSwap') >= 0,
+  '状态文案切换必须实现渐隐渐显');
 }
 
 function main() {
