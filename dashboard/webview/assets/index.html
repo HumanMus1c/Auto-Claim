@@ -92,11 +92,10 @@
 </header>
 
 <div class="shell">
-  <!-- 侧边栏：在 WorkBuddy、WorkBuddy AI 版、Qoder CN 与 Trae 四个监控页之间切换。
+  <!-- 侧边栏：在 WorkBuddy、WorkBuddy AI（国际）、Qoder CN 与 Trae 四个监控页之间切换。
        名称下方展示该模块的最新事件，事件文字和左侧图形同心对齐。 -->
   <aside class="sidebar" aria-label="监控页面切换">
-    <div class="side-title"
-         title="绿圈对勾 签到成功 · 灰圈横线 未登录 · 灰空心圈 未安装 · 红圈叉号 签到失败 · 蓝圈感叹号 异常">监控</div>
+    <div class="side-title">监控</div>
     <div class="side-item" data-side-item="workbuddy">
       <button class="side-tab active" type="button" data-page="workbuddy" title="WorkBuddy · 右键最小化到侧边栏底部">
         <span class="side-badge">W</span>
@@ -104,7 +103,7 @@
           <b>WorkBuddy</b>
           <span class="side-event">
             <span class="side-dot busy" id="wbDot" data-state="busy"></span>
-            <small class="side-event-text busy" id="wbSideHint">正在检测…</small>
+            <small class="side-event-text busy" id="wbSideHint" data-state="busy">正在检测…</small>
           </span>
         </span>
       </button>
@@ -115,17 +114,17 @@
       </div>
     </div>
     <div class="side-item" data-side-item="workbuddy-ai">
-      <button class="side-tab" type="button" data-page="workbuddy-ai" id="sideWorkbuddyAi" title="WorkBuddy AI 版 · 右键最小化到侧边栏底部">
+      <button class="side-tab" type="button" data-page="workbuddy-ai" id="sideWorkbuddyAi" title="WorkBuddy AI（国际） · 右键最小化到侧边栏底部">
         <span class="side-badge ai">AI</span>
         <span class="side-text">
-          <b>WorkBuddy AI 版</b>
+          <b>WorkBuddy AI（国际）</b>
           <span class="side-event">
             <span class="side-dot busy" id="wbaiDot" data-state="busy"></span>
-            <small class="side-event-text busy" id="wbaiSideHint">正在检测…</small>
+            <small class="side-event-text busy" id="wbaiSideHint" data-state="busy">正在检测…</small>
           </span>
         </span>
       </button>
-      <div class="side-confirm" data-page="workbuddy-ai" role="group" aria-label="最小化 WorkBuddy AI 版确认" hidden>
+      <div class="side-confirm" data-page="workbuddy-ai" role="group" aria-label="最小化 WorkBuddy AI（国际）确认" hidden>
         <span class="side-confirm-title">是否最小化？</span>
         <button class="side-confirm-btn side-confirm-yes" type="button">确认</button>
         <button class="side-confirm-btn side-confirm-no" type="button">取消</button>
@@ -138,7 +137,7 @@
           <b>Qoder CN</b>
           <span class="side-event">
             <span class="side-dot busy" id="qoderDot" data-state="busy"></span>
-            <small class="side-event-text busy" id="qoderSideHint">正在检测…</small>
+            <small class="side-event-text busy" id="qoderSideHint" data-state="busy">正在检测…</small>
           </span>
         </span>
       </button>
@@ -155,7 +154,7 @@
           <b>Trae</b>
           <span class="side-event">
             <span class="side-dot busy" id="traeDot" data-state="busy"></span>
-            <small class="side-event-text busy" id="traeSideHint">正在检测…</small>
+            <small class="side-event-text busy" id="traeSideHint" data-state="busy">正在检测…</small>
           </span>
         </span>
       </button>
@@ -164,14 +163,6 @@
         <button class="side-confirm-btn side-confirm-yes" type="button">确认</button>
         <button class="side-confirm-btn side-confirm-no" type="button">取消</button>
       </div>
-    </div>
-    <!-- 图例：五种状态共用 16px 圆圈，只靠内部符号和颜色区分。 -->
-    <div class="side-legend" aria-label="状态图例">
-      <span><i class="side-dot ok" data-state="ok"></i>签到成功</span>
-      <span><i class="side-dot warn" data-state="warn"></i>未登录</span>
-      <span><i class="side-dot off" data-state="off"></i>未安装</span>
-      <span><i class="side-dot err" data-state="err"></i>签到失败</span>
-      <span><i class="side-dot exception" data-state="exception"></i>异常</span>
     </div>
     <!-- 最小化到侧边栏底部的导航图标与恢复确认气泡：图标尺寸与导航标题文字（12.5px）一致。 -->
     <div class="side-dock-wrap">

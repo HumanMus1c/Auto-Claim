@@ -387,7 +387,8 @@ body {
   white-space: nowrap;
 }
 
-/* 最新事件：16px 图形与文字同一行，文字换行时仍从同一列开始。 */
+/* 最新事件：16px 图形与文字同一行，文字固定预留两行高度；
+   状态切换时先渐隐旧文案，再渐显新文案，避免侧边栏高度跳动。 */
 .side-event {
   display: flex;
   align-items: flex-start;
@@ -396,12 +397,16 @@ body {
 }
 .side-event-text {
   min-width: 0;
+  min-height: 2.7em; /* 两行 × 1.35 行高 */
   font-size: 10.5px;
   line-height: 1.35;
   color: var(--text-dim);
   white-space: normal;
   overflow-wrap: anywhere;
+  opacity: 1;
+  transition: opacity .16s ease;
 }
+.side-event-text.is-switching { opacity: 0; }
 
 /* 状态图形：五种正式状态共用 16px 圆圈（原 8px 指示器的 2 倍），
    颜色和内部符号都由 SVG 绘制，避免不同字体下的 Unicode 差异。 */
@@ -415,6 +420,7 @@ body {
   color: var(--text-dim);
   background: none;
   border-radius: 0;
+  transition: color .16s ease;
 }
 .side-dot svg {
   width: 100%;
@@ -437,26 +443,6 @@ body {
 .side-event-text.off { color: var(--text-dim); }
 .side-event-text.exception { color: var(--status-blue); }
 .side-event-text.busy { color: var(--text-dim); }
-
-/* 侧边栏图例：五种状态两列排布，图形与事件行保持同尺寸。 */
-.side-legend {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 5px 8px;
-  padding: 2px 9px 8px;
-  font-size: 10px;
-  color: var(--text-dim);
-}
-.side-legend span {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-}
-.side-legend .side-dot {
-  width: 16px;
-  height: 16px;
-}
 
 /* 最小化后的导航图标：贴靠侧边栏底部（靠近窗口下边框），按原顺序排列。
    视觉尺寸与导航标题文字一致（12.5px），用伪元素扩大点击热区。 */

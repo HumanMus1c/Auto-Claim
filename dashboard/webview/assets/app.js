@@ -72,7 +72,7 @@ const DESKTOP = { workbuddy: null, 'workbuddy-ai': null, qoder: null, trae: null
 const PAGE_ORDER = ['workbuddy', 'workbuddy-ai', 'qoder', 'trae'];
 const PAGE_META = {
   workbuddy: { pageId: 'page-workbuddy', label: 'WorkBuddy', badge: 'W' },
-  'workbuddy-ai': { pageId: 'page-workbuddy-ai', label: 'WorkBuddy AI 版', badge: 'AI' },
+  'workbuddy-ai': { pageId: 'page-workbuddy-ai', label: 'WorkBuddy AI（国际）', badge: 'AI' },
   qoder: { pageId: 'page-qoder', label: 'Qoder CN', badge: 'Q' },
   trae: { pageId: 'page-trae', label: 'Trae', badge: 'T' },
 };
@@ -687,6 +687,72 @@ function normalizeSideEvent(event) {
   return { kind, text, title: raw.title || text };
 }
 
+const SIDE_EVENT_FADE_MS = 160;
+
+function sideEventMotionReduced() {
+  return typeof window !== 'undefined'
+    && typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+function sideEventTextKind(hint) {
+  if (!hint) return '';
+  if (typeof hint.getAttribute === 'function') {
+    const state = hint.getAttribute('data-state');
+    if (state) return state;
+  }
+  const m = /\b(ok|warn|err|off|exception|busy)\b/.exec(String(hint.className || ''));
+  return m ? m[1] : '';
+}
+
+/** 状态文案切换：旧文案先渐隐，换上新文案后再渐显；同一目标不重复触发。 */
+function paintSideHint(hint, safe) {
+  const currentText = String(hint.textContent == null ? '' : hint.textContent);
+  const currentKind = sideEventTextKind(hint);
+  const pending = hint.__sideEventPending || null;
+  const shownText = pending ? pending.text : currentText;
+  const shownKind = pending ? pending.kind : currentKind;
+
+  if (shownKind === safe.kind && shownText === safe.text) {
+    if (pending) pending.title = safe.title;
+    hint.title = safe.title;
+    if (typeof hint.setAttribute === 'function') {
+      hint.setAttribute('data-state', safe.kind);
+    }
+    return;
+  }
+
+  if (hint.__sideEventTimer) {
+    clearTimeout(hint.__sideEventTimer);
+    hint.__sideEventTimer = null;
+  }
+  const seq = (hint.__sideEventSeq || 0) + 1;
+  hint.__sideEventSeq = seq;
+  const target = { kind: safe.kind, text: safe.text, title: safe.title };
+  hint.__sideEventPending = target;
+
+  const apply = () => {
+    if (hint.__sideEventSeq !== seq) return;
+    hint.__sideEventTimer = null;
+    hint.__sideEventPending = null;
+    hint.textContent = target.text;
+    hint.title = target.title;
+    hint.className = 'side-event-text ' + target.kind;
+    if (typeof hint.setAttribute === 'function') {
+      hint.setAttribute('data-state', target.kind);
+    }
+  };
+
+  if (sideEventMotionReduced() || typeof setTimeout !== 'function') {
+    apply();
+    return;
+  }
+  if (hint.classList && typeof hint.classList.add === 'function') {
+    hint.classList.add('is-switching');
+  }
+  hint.__sideEventTimer = setTimeout(apply, SIDE_EVENT_FADE_MS);
+}
+
 /** 同时落图形、颜色、事件文案，避免任何一处单独更新后与其它位置不一致。 */
 function paintSideEvent(dotId, hintId, event) {
   const safe = normalizeSideEvent(event);
@@ -701,28 +767,17 @@ function paintSideEvent(dotId, hintId, event) {
     }
   }
   const hint = $(hintId);
-  if (hint) {
-    hint.textContent = safe.text;
-    hint.title = safe.title;
-    hint.className = 'side-event-text ' + safe.kind;
-    if (typeof hint.setAttribute === 'function') {
-      hint.setAttribute('data-state', safe.kind);
-    }
-  }
+  if (hint) paintSideHint(hint, safe);
   return safe;
 }
 
-/* 静态圆点（图例和首屏占位）不经过 paintSideEvent，启动时补一次内部 SVG。 */
+/* 首屏占位圆点不经过 paintSideEvent，启动时补一次内部 SVG。 */
 function paintStaticDots() {
   document.querySelectorAll('.side-dot[data-state]').forEach((dot) => {
     const kind = normalizedStatusKind(
       (dot.dataset && dot.dataset.state) || 'off');
     dot.className = 'side-dot ' + kind;
     renderStatusGlyph(dot, kind);
-    if (typeof dot.setAttribute === 'function'
-        && dot.closest && dot.closest('.side-legend')) {
-      dot.setAttribute('aria-hidden', 'true');
-    }
   });
 }
 
