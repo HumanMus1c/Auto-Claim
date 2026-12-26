@@ -66,6 +66,23 @@ let WB_LAST_EVENT = null;
  * 不把「未知」当成「未安装」。 */
 const DESKTOP = { workbuddy: null, 'workbuddy-ai': null, qoder: null, trae: null };
 
+/* 侧边栏导航顺序、平台图标与最小化状态。
+ * 图标由后端 bootstrap 的 desktop_icons 下发（PNG data URL），
+ * 未安装或提取失败时为 null，继续显示字母徽章。 */
+const PAGE_ORDER = ['workbuddy', 'workbuddy-ai', 'qoder', 'trae'];
+const PAGE_META = {
+  workbuddy: { pageId: 'page-workbuddy', label: 'WorkBuddy', badge: 'W' },
+  'workbuddy-ai': { pageId: 'page-workbuddy-ai', label: 'WorkBuddy AI 版', badge: 'AI' },
+  qoder: { pageId: 'page-qoder', label: 'Qoder CN', badge: 'Q' },
+  trae: { pageId: 'page-trae', label: 'Trae', badge: 'T' },
+};
+const DESKTOP_ICONS = { workbuddy: null, 'workbuddy-ai': null, qoder: null, trae: null };
+const MIN_PAGES = {};
+const PAGE_SNAPSHOTS = {};
+const PAGE_BUILT = {};
+const PAGE_EPOCH = { workbuddy: 0, 'workbuddy-ai': 0, qoder: 0, trae: 0 };
+let BOOT_INFO = null;
+
 function applyDesktopInfo(map) {
   if (!map || typeof map !== 'object') return;
   ['workbuddy', 'workbuddy-ai', 'qoder', 'trae'].forEach((kind) => {
@@ -73,6 +90,345 @@ function applyDesktopInfo(map) {
     if (item && typeof item === 'object') DESKTOP[kind] = item;
   });
   paintDesktopAbsent();
+}
+
+function applyDesktopIcons(map) {
+  if (map && typeof map === 'object') {
+    PAGE_ORDER.forEach((kind) => {
+      const value = map[kind];
+      DESKTOP_ICONS[kind] = (typeof value === 'string' && value) ? value : null;
+    });
+  }
+  paintSideBadges();
+  renderSideDock();
+}
+
+function sideTabs() {
+  if (typeof document.querySelectorAll !== 'function') return [];
+  const list = document.querySelectorAll('.side-tab');
+  return list ? Array.prototype.slice.call(list) : [];
+}
+
+function findSideTab(page) {
+  const tabs = sideTabs();
+  for (let i = 0; i < tabs.length; i++) {
+    const tab = tabs[i];
+    if (tab && tab.dataset && tab.dataset.page === page) return tab;
+  }
+  return null;
+}
+
+/** 同一元素同一事件只绑定一次；根页面重建后的新元素会重新绑定。 */
+function bindOnce(el, type, fn) {
+  if (!el || typeof el.addEventListener !== 'function') return false;
+  const marks = el.__acBound || (el.__acBound = {});
+  if (marks[type]) return false;
+  marks[type] = true;
+  el.addEventListener(type, fn);
+  return true;
+}
+
+function paintSideBadges() {
+  PAGE_ORDER.forEach((page) => {
+    const tab = findSideTab(page);
+    if (!tab || typeof tab.querySelector !== 'function') return;
+    const badge = tab.querySelector('.side-badge');
+    if (!badge) return;
+    const icon = DESKTOP_ICONS[page];
+    if (icon) {
+      if (badge.classList) badge.classList.add('has-icon');
+      badge.innerHTML = '';
+      const img = document.createElement('img');
+      img.alt = '';
+      img.src = icon;
+      img.draggable = false;
+      if (typeof img.setAttribute === 'function') {
+        img.setAttribute('aria-hidden', 'true');
+      }
+      badge.appendChild(img);
+    } else {
+      if (badge.classList) badge.classList.remove('has-icon');
+      badge.textContent = (PAGE_META[page] && PAGE_META[page].badge) || '';
+    }
+  });
+}
+
+function renderSideDock() {
+  const dock = $('sideDock');
+  if (!dock) return;
+  dock.innerHTML = '';
+  PAGE_ORDER.forEach((page) => {
+    if (!MIN_PAGES[page]) return;
+    const meta = PAGE_META[page] || { label: page, badge: '' };
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'side-mini';
+    if (btn.dataset) btn.dataset.page = page;
+    btn.title = meta.label + ' · 已最小化，点击恢复';
+    if (typeof btn.setAttribute === 'function') {
+      btn.setAttribute('aria-label', meta.label + '（已最小化，点击恢复）');
+    }
+    const icon = DESKTOP_ICONS[page];
+    if (icon) {
+      if (btn.classList) btn.classList.add('has-icon');
+      const img = document.createElement('img');
+      img.alt = '';
+      img.src = icon;
+      img.draggable = false;
+      if (typeof img.setAttribute === 'function') {
+        img.setAttribute('aria-hidden', 'true');
+      }
+      btn.appendChild(img);
+    } else {
+      btn.textContent = meta.badge || '';
+    }
+    if (typeof btn.addEventListener === 'function') {
+      btn.addEventListener('click', () => restorePage(page));
+      btn.addEventListener('contextmenu', (event) => {
+        if (event && typeof event.preventDefault === 'function') event.preventDefault();
+        restorePage(page);
+      });
+    }
+    dock.appendChild(btn);
+  });
+}
+
+/* ---------- 侧边栏最小化 / 根页面清理与恢复 ---------- */
+
+function pageMinimized(page) {
+  return !!MIN_PAGES[page];
+}
+
+function pageMain(page) {
+  const meta = PAGE_META[page];
+  return meta ? $(meta.pageId) : null;
+}
+
+/** DOMContentLoaded 时（boot 修改页面前）给四个根页面拍静态快照。 */
+function snapshotPages() {
+  PAGE_ORDER.forEach((page) => {
+    const main = pageMain(page);
+    if (!main) return;
+    if (typeof PAGE_SNAPSHOTS[page] !== 'string') {
+      PAGE_SNAPSHOTS[page] = main.innerHTML;
+    }
+    PAGE_BUILT[page] = true;
+  });
+}
+
+function setTabHidden(page, hidden) {
+  const tab = findSideTab(page);
+  if (!tab) return;
+  tab.hidden = !!hidden;
+  if (hidden && tab.classList) tab.classList.remove('active');
+  if (typeof tab.setAttribute === 'function') {
+    tab.setAttribute('aria-current', hidden ? 'false' : (CURRENT_PAGE === page ? 'page' : 'false'));
+  }
+}
+
+function bindPageFor(page) {
+  if (page === 'workbuddy') bindWorkbuddyPage();
+  else if (page === 'workbuddy-ai') bindWbaiPage();
+  else if (page === 'qoder') bindQoderPage();
+  else if (page === 'trae') bindTraePage();
+}
+
+function nextVisiblePage(from) {
+  const start = PAGE_ORDER.indexOf(from);
+  if (start < 0) return PAGE_ORDER.find((p) => !pageMinimized(p)) || null;
+  for (let step = 1; step <= PAGE_ORDER.length; step++) {
+    const candidate = PAGE_ORDER[(start + step) % PAGE_ORDER.length];
+    if (!pageMinimized(candidate)) return candidate;
+  }
+  return null;
+}
+
+function clearPageDom(page) {
+  const main = pageMain(page);
+  if (main) main.innerHTML = '';
+  PAGE_BUILT[page] = false;
+}
+
+function restorePageDom(page) {
+  const main = pageMain(page);
+  if (!main) return;
+  const snapshot = PAGE_SNAPSHOTS[page];
+  if (typeof snapshot === 'string') main.innerHTML = snapshot;
+  PAGE_BUILT[page] = true;
+  bindPageFor(page);
+}
+
+function clearPageTimer(id) {
+  if (id != null && typeof clearTimeout === 'function') clearTimeout(id);
+}
+
+function hideAllPageMains() {
+  PAGE_ORDER.forEach((page) => {
+    const main = pageMain(page);
+    if (main) main.hidden = true;
+  });
+  const tabs = sideTabs();
+  tabs.forEach((tab) => {
+    if (tab.className !== undefined) tab.className = String(tab.className)
+      .split(/\s+/).filter((name) => name && name !== 'active').join(' ');
+    if (typeof tab.setAttribute === 'function') tab.setAttribute('aria-current', 'false');
+  });
+}
+
+function deleteSideAlert(elId) {
+  if (elId && Object.prototype.hasOwnProperty.call(SVC_ALERTS, elId)) {
+    delete SVC_ALERTS[elId];
+  }
+}
+
+function cleanupWorkbuddyPage() {
+  PAGE_EPOCH.workbuddy += 1;
+  clearPageTimer(SVC_TIMER);
+  SVC_TIMER = null;
+  stopWbRecheckWatch();
+  resetWorkbuddyLazy();
+  deleteSideAlert('svcAlert');
+  SERVICE = null;
+  SVC_BUSY = false;
+  SVC_PENDING = null;
+  SVC_REFRESHING = false;
+  SVC_REFRESH_SEQ += 1;
+  BUSY = false;
+  PENDING = null;
+  WB_STATUS = null;
+  WB_DOCTOR = null;
+  WB_ACCOUNT_PENDING = null;
+  WB_LAST_EVENT = null;
+  WB_RECHECK_AT = 0;
+  WB_RECHECK_FAILS = 0;
+  TASKS = [];
+  TASK_TAB = 'todo';
+  GROWTH = null;
+  GROWTH_LOADING = false;
+  GROWTH_WANTED = false;
+  CHECKIN_STARTED = false;
+  CHECKIN_DONE = false;
+}
+
+function cleanupQoderPage() {
+  PAGE_EPOCH.qoder += 1;
+  clearPageTimer(QODER_SVC_TIMER);
+  QODER_SVC_TIMER = null;
+  QODER_SVC_SEQ += 1;
+  deleteSideAlert('qsvcAlert');
+  QODER_DATA = null;
+  QODER_SERVICE = null;
+  QODER_BUSY = false;
+  QODER_PENDING = null;
+  QODER_LAST_EVENT = null;
+  QODER_SVC_BUSY = false;
+  QODER_SVC_PENDING = null;
+  QODER_SVC_REFRESHING = false;
+  QODER_LOADED = false;
+  QODER_LOADING = false;
+  QODER_AT = 0;
+}
+
+function cleanupTraePage() {
+  PAGE_EPOCH.trae += 1;
+  clearPageTimer(TRAE_SVC_TIMER);
+  TRAE_SVC_TIMER = null;
+  deleteSideAlert('tsvcAlert');
+  TRAE_SVC_SEQ += 1;
+  TRAE_DATA = null;
+  TRAE_SERVICE = null;
+  TRAE_BUSY = false;
+  TRAE_BUSY_LABEL = '';
+  TRAE_PENDING = false;
+  TRAE_LAST_EVENT = null;
+  TRAE_EDIT_ID = null;
+  TRAE_ACCOUNT_PENDING = null;
+  TRAE_SVC_BUSY = false;
+  TRAE_SVC_PENDING = null;
+  TRAE_SVC_REFRESHING = false;
+  TRAE_USAGE_DAYS_SET = false;
+  TRAE_EXPIRING = [];
+  TRAE_EXPIRING_ACCOUNT = null;
+  TRAE_LOADED = false;
+  TRAE_LOADING = false;
+  TRAE_AT = 0;
+  try {
+    closeTraeAccountDialog();
+    closeTraeSettings();
+  } catch (e) { /* 对话框可能已被用户关闭 */ }
+}
+
+function cleanupWbaiPage() {
+  PAGE_EPOCH['workbuddy-ai'] += 1;
+  clearPageTimer(WBAI_SVC_TIMER);
+  WBAI_SVC_TIMER = null;
+  deleteSideAlert('wbaiSvcAlert');
+  WBAI_SVC_SEQ += 1;
+  WBAI_DATA = null;
+  WBAI_SERVICE = null;
+  WBAI_BUSY = false;
+  WBAI_BUSY_LABEL = '';
+  WBAI_PENDING = null;
+  WBAI_LAST_EVENT = null;
+  WBAI_ACCOUNT_PENDING = null;
+  WBAI_SVC_BUSY = false;
+  WBAI_SVC_PENDING = null;
+  WBAI_SVC_REFRESHING = false;
+  WBAI_FILTER = '__all__';
+  WBAI_LOADED = false;
+  WBAI_LOADING = false;
+  WBAI_AT = 0;
+}
+
+function cleanupPage(page) {
+  if (page === 'workbuddy') cleanupWorkbuddyPage();
+  else if (page === 'workbuddy-ai') cleanupWbaiPage();
+  else if (page === 'qoder') cleanupQoderPage();
+  else if (page === 'trae') cleanupTraePage();
+}
+
+/** 右键侧边栏导航项：隐藏该页并释放页面 DOM / 定时器 / 页面状态。 */
+function minimizePage(page) {
+  if (!PAGE_META[page] || pageMinimized(page)) return false;
+  MIN_PAGES[page] = true;
+  setTabHidden(page, true);
+  cleanupPage(page);
+  clearPageDom(page);
+  renderSideDock();
+  if (CURRENT_PAGE === page) {
+    const next = nextVisiblePage(page);
+    if (next) {
+      setPage(next);
+    } else {
+      CURRENT_PAGE = '';
+      hideAllPageMains();
+    }
+  }
+  return true;
+}
+
+/** 点击/右键底部单个图标：重建根页面、重新绑定事件并刷新数据。 */
+function restorePage(page) {
+  if (!PAGE_META[page]) return false;
+  if (!pageMinimized(page)) {
+    if (CURRENT_PAGE !== page) setPage(page);
+    return false;
+  }
+  delete MIN_PAGES[page];
+  setTabHidden(page, false);
+  restorePageDom(page);
+  // 页面 DOM 重建后，把全局保留的计划任务失败提示重新画回对应卡片。
+  Object.keys(ALERT_EL_KIND).forEach((elId) => paintServiceAlert(elId));
+  if (page === 'workbuddy' && state.actions && state.actions.length) {
+    buildActions(state.actions);
+  }
+  renderSideDock();
+  setPage(page);
+  if (page === 'workbuddy') {
+    startWbRecheckWatch();
+    setupWorkbuddyLazy(BOOT_INFO);
+  }
+  return true;
 }
 
 /* 还没拿到登录态数据时，先把「本机没装」直接画出来：
@@ -277,12 +633,24 @@ function savedPage() {
 }
 
 function setPage(page) {
-  CURRENT_PAGE = (page === 'workbuddy-ai' || page === 'qoder' || page === 'trae')
+  let target = (page === 'workbuddy-ai' || page === 'qoder' || page === 'trae')
     ? page : 'workbuddy';
-  document.querySelectorAll('.side-tab').forEach((tab) => {
-    const active = tab.dataset.page === CURRENT_PAGE;
-    tab.classList.toggle('active', active);
-    tab.setAttribute('aria-current', active ? 'page' : 'false');
+  if (pageMinimized(target)) {
+    const next = nextVisiblePage(target);
+    if (!next) {
+      CURRENT_PAGE = '';
+      hideAllPageMains();
+      return;
+    }
+    target = next;
+  }
+  CURRENT_PAGE = target;
+  sideTabs().forEach((tab) => {
+    const active = !!(tab && tab.dataset && tab.dataset.page === CURRENT_PAGE);
+    if (tab && tab.classList) tab.classList.toggle('active', active);
+    if (tab && typeof tab.setAttribute === 'function') {
+      tab.setAttribute('aria-current', active ? 'page' : 'false');
+    }
   });
   const wb = $('page-workbuddy');
   const wbai = $('page-workbuddy-ai');
@@ -305,6 +673,7 @@ function pageDataStale(at) {
 
 /** 确保 Qoder 数据已加载；已加载但过期时静默补拉，不阻塞切页。 */
 function ensureQoder() {
+  if (pageMinimized('qoder')) return Promise.resolve();
   if (QODER_LOADING) return Promise.resolve();
   if (QODER_LOADED && !pageDataStale(QODER_AT)) return Promise.resolve();
   const job = refreshQoder(QODER_LOADED);   // 已加载过就不要再刷一条“正在读取”
@@ -315,6 +684,7 @@ function ensureQoder() {
 
 /** 确保 Trae 数据已加载；已加载但过期时静默补拉，不阻塞切页。 */
 function ensureTrae() {
+  if (pageMinimized('trae')) return Promise.resolve();
   if (TRAE_LOADING) return Promise.resolve();
   if (TRAE_LOADED && !pageDataStale(TRAE_AT)) return Promise.resolve();
   const job = refreshTrae(TRAE_LOADED);
@@ -325,6 +695,7 @@ function ensureTrae() {
 
 /** 确保 WorkBuddy AI 版数据已加载；已加载但过期时静默补拉，不阻塞切页。 */
 function ensureWbai() {
+  if (pageMinimized('workbuddy-ai')) return Promise.resolve();
   if (WBAI_LOADING) return Promise.resolve();
   if (WBAI_LOADED && !pageDataStale(WBAI_AT)) return Promise.resolve();
   const job = refreshWbai(WBAI_LOADED);
@@ -486,10 +857,12 @@ function classify(text) {
 }
 
 function appendLog(text, kind) {
+  if (pageMinimized('workbuddy')) return;
+  const box = $('log');
+  if (!box) return;
   kind = kind || classify(text);
   const spec = LOG_KINDS[kind] || LOG_KINDS.info;
 
-  const box = $('log');
   const row = document.createElement('div');
   row.className = 'line t-' + kind;
 
@@ -522,11 +895,14 @@ function appendLog(text, kind) {
   box.appendChild(row);
 
   while (box.childElementCount > 800) box.removeChild(box.firstChild);
-  if ($('autoScroll').checked) box.scrollTop = box.scrollHeight;
+  const autoScroll = $('autoScroll');
+  if (autoScroll && autoScroll.checked) box.scrollTop = box.scrollHeight;
 }
 
 function logText() {
-  return Array.from($('log').children)
+  const box = $('log');
+  if (!box) return '';
+  return Array.from(box.children)
     .map((row) => {
       const ico = row.querySelector('.ico').textContent;
       const txt = row.querySelector('.txt').textContent;
@@ -537,6 +913,7 @@ function logText() {
 
 function copyLog() {
   const btn = $('btnCopy');
+  if (!btn) return;
   const text = logText();
   const done = () => {
     btn.textContent = '已复制';
@@ -573,9 +950,12 @@ function fallback(text, done, fail) {
 
 function setCard(valueId, hintId, value, hint, title) {
   const valueEl = $(valueId);
-  valueEl.textContent = value == null || value === '' ? '—' : String(value);
-  valueEl.title = title || '';
-  $(hintId).textContent = hint || '';
+  if (valueEl) {
+    valueEl.textContent = value == null || value === '' ? '—' : String(value);
+    valueEl.title = title || '';
+  }
+  const hintEl = $(hintId);
+  if (hintEl) hintEl.textContent = hint || '';
 }
 
 /**
@@ -622,6 +1002,7 @@ function firstNum(...vals) {
 
 /** 渲染签到状态。at 缺省表示「刚查到」，缓存回填时必须传入当时的采集时间。 */
 function renderFromStatus(raw, at) {
+  if (pageMinimized('workbuddy')) return;
   const d = unwrap(raw);
   if (!d) return;
 
@@ -661,7 +1042,9 @@ function renderFromStatus(raw, at) {
     ['本周签到', week != null ? week + ' / 7 天' : null],
     ['活动', d.activity_name || d.theme_name],
   ];
-  const dds = $('kv').querySelectorAll('dd');
+  const kv = $('kv');
+  const dds = kv && typeof kv.querySelectorAll === 'function'
+    ? kv.querySelectorAll('dd') : [];
   rows.forEach((r, i) => {
     if (dds[i]) dds[i].textContent = r[1] == null || r[1] === '' ? '—' : String(r[1]);
   });
@@ -674,6 +1057,7 @@ function renderFromStatus(raw, at) {
 }
 
 function renderFromDoctor(raw) {
+  if (pageMinimized('workbuddy')) return;
   const d = unwrap(raw);
   if (!d) return;
   WB_DOCTOR = d;
@@ -863,6 +1247,7 @@ function wbSideEvent() {
 
 /** 侧边栏 WorkBuddy 最新事件：图形、颜色、文案一起刷新。 */
 function wbSideState() {
+  if (pageMinimized('workbuddy')) return;
   const event = wbSideEvent();
   wbSetDot(event.kind, event.title, event.text);
 }
@@ -883,8 +1268,10 @@ const WB_RECHECK_MAX_DELAY = 30 * 60 * 1000;
 let WB_RECHECK_AT = 0;      // 上次补查尝试（ms）
 let WB_RECHECK_FAILS = 0;   // 连续失败次数，用于退避
 let WB_RECHECK_BOUND = false;
+let WB_RECHECK_TIMER = null;
 
 function wbNeedsRecheck() {
+  if (pageMinimized('workbuddy')) return false;
   if (BUSY) return false;
   if (!CHECKIN_DONE) return false;      // 首屏那次查询还没结束，别和它抢同一个子进程
   if (!WB_STATUS) return false;         // 没有历史状态，谈不上过期
@@ -898,6 +1285,7 @@ function wbRecheckDelay() {
 }
 
 function wbMaybeRecheck() {
+  if (pageMinimized('workbuddy')) return false;
   if (!wbNeedsRecheck()) {
     WB_RECHECK_FAILS = 0;
     return false;
@@ -924,22 +1312,34 @@ function wbMaybeRecheck() {
   return true;
 }
 
+function stopWbRecheckWatch() {
+  if (WB_RECHECK_TIMER != null && typeof clearInterval === 'function') {
+    clearInterval(WB_RECHECK_TIMER);
+  }
+  WB_RECHECK_TIMER = null;
+}
+
+function wbRecheckKick() {
+  if (pageMinimized('workbuddy')) return;
+  try {
+    wbMaybeRecheck();
+  } catch (e) {
+    // 补查只是兜底，出错不能影响主流程
+  }
+}
+
 function startWbRecheckWatch() {
-  if (WB_RECHECK_BOUND) return;
-  WB_RECHECK_BOUND = true;
-  const kick = () => {
-    try {
-      wbMaybeRecheck();
-    } catch (e) {
-      // 补查只是兜底，出错不能影响主流程
-    }
-  };
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) kick();
-  });
-  window.addEventListener('focus', kick);
-  setInterval(() => {
-    if (!document.hidden) kick();
+  if (!WB_RECHECK_BOUND) {
+    WB_RECHECK_BOUND = true;
+    const kick = () => wbRecheckKick();
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) kick();
+    });
+    window.addEventListener('focus', kick);
+  }
+  if (pageMinimized('workbuddy') || WB_RECHECK_TIMER != null) return;
+  WB_RECHECK_TIMER = setInterval(() => {
+    if (!document.hidden) wbRecheckKick();
   }, WB_RECHECK_INTERVAL);
 }
 
@@ -975,6 +1375,7 @@ function recordWbOutcome(payload, exit) {
 }
 
 function renderWorkbuddyAccount() {
+  if (pageMinimized('workbuddy')) return;
   const box = $('wbAccounts');
   if (!box) return;
   const doctor = WB_DOCTOR;
@@ -1120,12 +1521,16 @@ let GROWTH = null;
 let GROWTH_LOADING = false;
 
 function renderTasks() {
+  if (pageMinimized('workbuddy')) return;
   const box = $('tasklist');
+  if (!box) return;
   const want = TASK_TABS[TASK_TAB];
   const list = TASKS.filter((t) => want.indexOf(t.status) >= 0);
 
-  $('cntTodo').textContent = TASKS.filter((t) => TASK_TABS.todo.indexOf(t.status) >= 0).length;
-  $('cntDone').textContent = TASKS.filter((t) => TASK_TABS.done.indexOf(t.status) >= 0).length;
+  const cntTodo = $('cntTodo');
+  if (cntTodo) cntTodo.textContent = TASKS.filter((t) => TASK_TABS.todo.indexOf(t.status) >= 0).length;
+  const cntDone = $('cntDone');
+  if (cntDone) cntDone.textContent = TASKS.filter((t) => TASK_TABS.done.indexOf(t.status) >= 0).length;
 
   box.innerHTML = '';
   if (!TASKS.length) {
@@ -1289,6 +1694,7 @@ function addGrowthBar(card, pct, left, right) {
 }
 
 function renderGrowth(data, at) {
+  if (pageMinimized('workbuddy')) return;
   const box = $('growthOverview');
   if (!box) return;
   data = (data && typeof data === 'object') ? data : {};
@@ -1461,18 +1867,21 @@ let CHECKIN_DONE = false;
 let GROWTH_WANTED = false;
 
 function maybeLoadGrowth() {
+  if (pageMinimized('workbuddy')) return;
   if (!GROWTH_WANTED) return;
   if (CHECKIN_STARTED && !CHECKIN_DONE) return;
   loadGrowth(true);
 }
 
 function loadGrowth(silent) {
-  if (GROWTH_LOADING) return;
+  if (pageMinimized('workbuddy') || GROWTH_LOADING) return;
   GROWTH_LOADING = true;
+  const epoch = PAGE_EPOCH.workbuddy;
   const paneBtn = $('btnGrowthRefresh');
   if (paneBtn) paneBtn.disabled = true;
   call('growth')
     .then((r) => {
+      if (epoch !== PAGE_EPOCH.workbuddy || pageMinimized('workbuddy')) return;
       if (!r || !r.ok) {
         appendLog('刷新成长中心失败：' + ((r && r.error) || '未知错误'), 'err');
         return;
@@ -1489,8 +1898,12 @@ function loadGrowth(silent) {
           + (r.baseline ? '，首次建立基线' : '，数据无变化') + '）', 'meta');
       }
     })
-    .catch((e) => appendLog('刷新成长中心异常：' + e, 'err'))
+    .catch((e) => {
+      if (epoch !== PAGE_EPOCH.workbuddy || pageMinimized('workbuddy')) return;
+      appendLog('刷新成长中心异常：' + e, 'err');
+    })
     .finally(() => {
+      if (epoch !== PAGE_EPOCH.workbuddy) return;
       GROWTH_LOADING = false;
       if (paneBtn) paneBtn.disabled = BUSY;
     });
@@ -1510,7 +1923,9 @@ function loadGrowth(silent) {
  * 会让往月的 1 号把本月 1 号点亮，整月看起来都签过。
  */
 function renderCalendar(d) {
+  if (pageMinimized('workbuddy')) return;
   const box = $('cal');
+  if (!box) return;
   const dates = Array.isArray(d.checkin_dates)
     ? d.checkin_dates.map((s) => String(s).slice(0, 10))
     : [];
@@ -1619,14 +2034,16 @@ window.__onBackend = function (kind, data) {
 
   } else if (kind === 'service_alert') {
     // 恢复流程（重新导入 / 重试）的进度：写进对应模块的日志，并刷新提示。
-    const target = TASK_ALERT_TARGETS[data && data.kind];
-    if (target && data.report) {
+    const alertKind = data && data.kind;
+    const target = TASK_ALERT_TARGETS[alertKind];
+    if (target && data.report && !pageMinimized(alertKind)) {
       target.log((data.stage === 'done' ? '【计划任务】恢复结果：'
         : '【计划任务】') + data.report);
     }
     loadServiceAlerts();
 
   } else if (kind === 'done') {
+    if (pageMinimized('workbuddy')) return;
     const p = data.payload;
     if (data.action === 'doctor') {
       renderFromDoctor(p);
@@ -1674,10 +2091,13 @@ function setPaneRefreshDisabled(on) {
 }
 
 function setBusy(on) {
+  if (pageMinimized('workbuddy')) return;
   BUSY = on;
-  document.querySelectorAll('#actGroup .btn').forEach((b) => {
-    if (!b.classList.contains('confirm')) b.disabled = on;
-  });
+  if (typeof document.querySelectorAll === 'function') {
+    document.querySelectorAll('#actGroup .btn').forEach((b) => {
+      if (!b.classList.contains('confirm')) b.disabled = on;
+    });
+  }
   setPaneRefreshDisabled(on);
   if (on) wbSetDot('busy', '', '正在执行…');
   else wbSideState();
@@ -1686,24 +2106,26 @@ function setBusy(on) {
 
 /** 标题栏刷新：重新查询签到状态（同时更新签到状态与本月签到两栏）。 */
 function refreshStatus() {
-  if (BUSY) return;
+  if (pageMinimized('workbuddy') || BUSY) return;
   run('status');
 }
 
 /** WorkBuddy 账号刷新：先重读登录态，再查签到状态，卡片与指标一起更新。 */
 function refreshWorkbuddyAccount() {
-  if (BUSY) return;
+  if (pageMinimized('workbuddy') || BUSY) return;
   runSeries(['doctor', 'status']);
 }
 
 /** 重新导入本机 WorkBuddy 账号：重读凭据后立即刷新账号卡片与签到状态。 */
 function importWorkbuddyAccount(btn) {
-  if (BUSY) return;
+  if (pageMinimized('workbuddy') || BUSY) return;
+  const epoch = PAGE_EPOCH.workbuddy;
   const button = btn || $('btnWbImport');
   if (button) button.disabled = true;
   appendLog('正在重新导入 WorkBuddy 账号并刷新凭据…', 'cmd');
   return call('workbuddy_import')
     .then((r) => {
+      if (epoch !== PAGE_EPOCH.workbuddy || pageMinimized('workbuddy')) return;
       if (!r || r.ok === false) {
         const reason = (r && (r.report || r.error)) || '未知错误';
         appendLog('导入 WorkBuddy 账号失败：' + reason, 'err');
@@ -1715,11 +2137,12 @@ function importWorkbuddyAccount(btn) {
       refreshWorkbuddyAccount();
     })
     .catch((e) => {
+      if (epoch !== PAGE_EPOCH.workbuddy || pageMinimized('workbuddy')) return;
       appendLog('导入 WorkBuddy 账号调用失败：' + e, 'err');
       wbSetDot('exception', String(e));
     })
     .finally(() => {
-      if (button) button.disabled = false;
+      if (epoch === PAGE_EPOCH.workbuddy && button) button.disabled = false;
     });
 }
 
@@ -1727,16 +2150,19 @@ function resetWbAccountPending() {
   if (!WB_ACCOUNT_PENDING) return;
   const btn = WB_ACCOUNT_PENDING;
   const checked = wbClaimedToday();
-  btn.classList.remove('confirm');
-  btn.textContent = checked ? '已签到' : '签到';
-  btn.disabled = checked;
+  if (btn) {
+    btn.classList.remove('confirm');
+    btn.textContent = checked ? '已签到' : '签到';
+    btn.disabled = checked;
+  }
   WB_ACCOUNT_PENDING = null;
 }
 
 /** 账号卡片签到：claim 为真实写操作，沿用二次确认；成功后补一次 status。 */
 function wbAccountClaim(btn) {
-  if (!btn || BUSY) return;
+  if (!btn || pageMinimized('workbuddy') || BUSY) return;
   if (wbClaimedToday()) return;
+  const epoch = PAGE_EPOCH.workbuddy;
   if (WB_ACCOUNT_PENDING !== btn) {
     resetWbAccountPending();
     WB_ACCOUNT_PENDING = btn;
@@ -1744,7 +2170,9 @@ function wbAccountClaim(btn) {
     btn.textContent = '确认签到？';
     appendLog('待确认：再次点击「确认签到」会真实领取今日 WorkBuddy 积分', 'warn');
     setTimeout(() => {
-      if (WB_ACCOUNT_PENDING === btn) resetWbAccountPending();
+      if (epoch === PAGE_EPOCH.workbuddy && WB_ACCOUNT_PENDING === btn) {
+        resetWbAccountPending();
+      }
     }, 8000);
     return;
   }
@@ -1754,16 +2182,19 @@ function wbAccountClaim(btn) {
 }
 
 function run(action) {
-  if (BUSY) return;
+  if (pageMinimized('workbuddy') || BUSY) return;
+  const epoch = PAGE_EPOCH.workbuddy;
   setBusy(true);
   call('run', action)
     .then((r) => {
+      if (epoch !== PAGE_EPOCH.workbuddy || pageMinimized('workbuddy')) return;
       if (r && !r.ok) {
         appendLog('[' + new Date().toLocaleTimeString('zh-CN') + '] ' + r.error, 'err');
         setBusy(false);
       }
     })
     .catch((e) => {
+      if (epoch !== PAGE_EPOCH.workbuddy || pageMinimized('workbuddy')) return;
       appendLog('调用后端失败：' + e, 'err');
       setBusy(false);
     });
@@ -1771,14 +2202,18 @@ function run(action) {
 
 /** 串行执行：后端同一时刻只允许一个任务。 */
 function runSeries(actions, done) {
+  if (pageMinimized('workbuddy')) return;
+  const epoch = PAGE_EPOCH.workbuddy;
   const queue = actions.slice();
   const step = () => {
+    if (epoch !== PAGE_EPOCH.workbuddy || pageMinimized('workbuddy')) return;
     if (!queue.length) {
       if (typeof done === 'function') done();
       return;
     }
     run(queue.shift());
     const wait = () => {
+      if (epoch !== PAGE_EPOCH.workbuddy || pageMinimized('workbuddy')) return;
       if (!BUSY) step();
       else setTimeout(wait, 150);
     };
@@ -1796,6 +2231,7 @@ const DEFAULT_HINT = $('actionHint').textContent;
 
 function showHint(text) {
   const h = $('actionHint');
+  if (!h) return;
   h.textContent = text || DEFAULT_HINT;
   h.classList.toggle('show', !!text);
 }
@@ -1807,6 +2243,7 @@ const ACTION_CHAINS = {
 };
 
 function invokeAction(action) {
+  if (pageMinimized('workbuddy')) return;
   const chain = ACTION_CHAINS[action.key];
   if (chain) {
     runSeries(chain);
@@ -1816,7 +2253,9 @@ function invokeAction(action) {
 }
 
 function buildActions(list) {
+  if (pageMinimized('workbuddy')) return;
   const box = $('actGroup');
+  if (!box) return;
   box.innerHTML = '';
 
   list.forEach((a) => {
@@ -1835,6 +2274,8 @@ function buildActions(list) {
 }
 
 function onActionClick(action, btn) {
+  if (pageMinimized('workbuddy')) return;
+  const epoch = PAGE_EPOCH.workbuddy;
   // 已在等待确认且点的是同一个按钮 -> 确认执行
   if (PENDING && PENDING.key === action.key) {
     btn.classList.remove('confirm');
@@ -1857,15 +2298,21 @@ function onActionClick(action, btn) {
   btn.classList.add('confirm');
   btn.textContent = '确认执行？';
   appendLog('待确认：' + action.desc + '（再次点击该按钮以执行）', 'warn');
-  setTimeout(() => { if (PENDING) resetPending(); }, 8000);
+  setTimeout(() => {
+    if (epoch === PAGE_EPOCH.workbuddy && PENDING) resetPending();
+  }, 8000);
 }
 
 function resetPending() {
   if (!PENDING) return;
   const btn = PENDING.btn;
-  btn.classList.remove('confirm');
-  const a = state.actions.find((x) => x.key === PENDING.key);
-  if (a) btn.textContent = a.label;
+  if (btn) {
+    btn.classList.remove('confirm');
+    if (state.actions) {
+      const a = state.actions.find((x) => x.key === PENDING.key);
+      if (a) btn.textContent = a.label;
+    }
+  }
   PENDING = null;
 }
 
@@ -2083,16 +2530,21 @@ async function loadServiceAlerts(items) {
   Object.keys(TASK_ALERTS).forEach((kind) => {
     if (!seen.has(kind)) delete TASK_ALERTS[kind];
   });
-  Object.keys(ALERT_EL_KIND).forEach((elId) => paintServiceAlert(elId));
+  Object.keys(ALERT_EL_KIND).forEach((elId) => {
+    if (!pageMinimized(ALERT_EL_KIND[elId])) paintServiceAlert(elId);
+  });
 }
 
 /* 同一条记录只往日志里播报一次；20 秒轮询不该刷屏。 */
 function announceTaskAlert(item) {
   const key = item.kind + '|' + (item.at || '') + '|' + (item.stage || '');
   if (ANNOUNCED_ALERTS.has(key)) return;
-  ANNOUNCED_ALERTS.add(key);
   const target = TASK_ALERT_TARGETS[item.kind];
   if (!target) return;
+  // 页面已最小化时日志与状态点都随根页面一起清掉：先不标记已播报，
+  // 等页面恢复后下一轮轮询再补进日志与状态点。
+  if (pageMinimized(item.kind)) return;
+  ANNOUNCED_ALERTS.add(key);
   target.log('【计划任务】' + (item.task || item.kind) + '：'
     + (item.report || '执行失败'));
   if (item.recovered === true) {
@@ -2106,6 +2558,7 @@ function announceTaskAlert(item) {
 async function taskAlertRetry(kind) {
   const target = TASK_ALERT_TARGETS[kind];
   const r = await call('service_alert_retry', kind);
+  if (pageMinimized(kind)) return;
   if (!r || r.ok === false) {
     if (target) target.log('【计划任务】无法重试：' + ((r && r.error) || '未知错误'));
     return;
@@ -2209,12 +2662,14 @@ function paintServiceAlert(elId) {
 }
 
 function renderService(s) {
+  if (pageMinimized('workbuddy')) return;
   SERVICE = s || {};
   const supported = SERVICE.supported !== false;
   const ok = SERVICE.ok !== false;
   const tasks = SERVICE.tasks || [];
 
   const pill = $('svcState');
+  if (!pill) return;
   let pillText = '未检测';
   let pillKind = '';
   if (!supported) {
@@ -2243,41 +2698,47 @@ function renderService(s) {
   pill.className = 'svc-pill ' + pillKind;
 
   const summary = $('svcSummary');
-  if (!supported) {
-    summary.textContent = '脚本服务使用 Windows 计划任务，当前平台不支持。';
-  } else if (!ok) {
-    summary.textContent = '状态读取失败：' + (SERVICE.error || '未知错误');
-  } else if (!SERVICE.installed_count) {
-    summary.textContent = '尚未安装后台任务。点击「安装 / 修复」创建两个计划任务；'
-      + '任务由 Windows 托管，不需要保持控制台打开。';
-  } else if (SERVICE.installed && SERVICE.enabled) {
-    summary.textContent = '两个计划任务均已安装并启用'
-      + (SERVICE.next_run ? '，下次运行 ' + SERVICE.next_run : '')
-      + '；机器空闲时还会在睡眠倒计时内补跑（当次 + 随机 2 次）。';
-  } else if (SERVICE.installed) {
-    const enabledCount = tasks.filter((t) => t.installed && t.enabled).length;
-    summary.textContent = enabledCount
-      ? '两个计划任务均已安装，但有任务被停用；点击「启用」恢复按计划运行。'
-      : '两个计划任务均已安装，但当前被停用；启用后会按计划自动运行。';
-  } else {
-    summary.textContent = '仅安装了 ' + SERVICE.installed_count
-      + ' / 2 个计划任务，点击「安装 / 修复」补齐。';
+  if (summary) {
+    if (!supported) {
+      summary.textContent = '脚本服务使用 Windows 计划任务，当前平台不支持。';
+    } else if (!ok) {
+      summary.textContent = '状态读取失败：' + (SERVICE.error || '未知错误');
+    } else if (!SERVICE.installed_count) {
+      summary.textContent = '尚未安装后台任务。点击「安装 / 修复」创建两个计划任务；'
+        + '任务由 Windows 托管，不需要保持控制台打开。';
+    } else if (SERVICE.installed && SERVICE.enabled) {
+      summary.textContent = '两个计划任务均已安装并启用'
+        + (SERVICE.next_run ? '，下次运行 ' + SERVICE.next_run : '')
+        + '；机器空闲时还会在睡眠倒计时内补跑（当次 + 随机 2 次）。';
+    } else if (SERVICE.installed) {
+      const enabledCount = tasks.filter((t) => t.installed && t.enabled).length;
+      summary.textContent = enabledCount
+        ? '两个计划任务均已安装，但有任务被停用；点击「启用」恢复按计划运行。'
+        : '两个计划任务均已安装，但当前被停用；启用后会按计划自动运行。';
+    } else {
+      summary.textContent = '仅安装了 ' + SERVICE.installed_count
+        + ' / 2 个计划任务，点击「安装 / 修复」补齐。';
+    }
   }
 
   syncServiceAlert('svcAlert', (supported && !ok) ? SERVICE : null,
     '读取计划任务状态');
 
   const box = $('svcTasks');
-  box.innerHTML = '';
-  tasks.forEach((t) => box.appendChild(makeServiceNode(t)));
+  if (box) {
+    box.innerHTML = '';
+    tasks.forEach((t) => box.appendChild(makeServiceNode(t)));
+  }
 
   const log = $('svcLog');
-  if (SERVICE.log && SERVICE.log.line) {
-    log.textContent = '最近日志 ' + (SERVICE.log.at || '') + ' · ' + SERVICE.log.line;
-    log.title = (SERVICE.log.path || '') + '\n' + SERVICE.log.line;
-  } else {
-    log.textContent = '';
-    log.title = '';
+  if (log) {
+    if (SERVICE.log && SERVICE.log.line) {
+      log.textContent = '最近日志 ' + (SERVICE.log.at || '') + ' · ' + SERVICE.log.line;
+      log.title = (SERVICE.log.path || '') + '\n' + SERVICE.log.line;
+    } else {
+      log.textContent = '';
+      log.title = '';
+    }
   }
 
   const installed = !!SERVICE.installed_count;
@@ -2285,26 +2746,34 @@ function renderService(s) {
   const anyEnabled = tasks.some((t) => t.installed && t.enabled);
   const canUse = supported && ok && !SVC_BUSY;
 
-  $('btnSvcInstall').disabled = !canUse;
-  $('btnSvcEnable').disabled = !canUse || !installed || allEnabled;
-  $('btnSvcDisable').disabled = !canUse || !installed || !anyEnabled;
-  $('btnSvcRun').disabled = !canUse || !installed || !anyEnabled;
-  $('btnSvcStop').disabled = !canUse || !SERVICE.running;
-  $('btnSvcUninstall').disabled = !canUse || !installed;
-  $('btnSvcRefresh').disabled = SVC_BUSY;
+  const setBtn = (id, disabled) => {
+    const b = $(id);
+    if (b) b.disabled = disabled;
+  };
+  setBtn('btnSvcInstall', !canUse);
+  setBtn('btnSvcEnable', !canUse || !installed || allEnabled);
+  setBtn('btnSvcDisable', !canUse || !installed || !anyEnabled);
+  setBtn('btnSvcRun', !canUse || !installed || !anyEnabled);
+  setBtn('btnSvcStop', !canUse || !SERVICE.running);
+  setBtn('btnSvcUninstall', !canUse || !installed);
+  setBtn('btnSvcRefresh', SVC_BUSY);
 }
 
 function setServiceBusy(on) {
+  if (pageMinimized('workbuddy')) return;
   SVC_BUSY = on;
   const pill = $('svcState');
-  if (on) {
+  if (pill && on) {
     pill.textContent = '处理中…';
     pill.className = 'svc-pill busy';
   }
   Object.keys(SVC_BUTTONS).forEach((key) => {
-    if (on) $(SVC_BUTTONS[key]).disabled = true;
+    if (!on) return;
+    const b = $(SVC_BUTTONS[key]);
+    if (b) b.disabled = true;
   });
-  $('btnSvcRefresh').disabled = on;
+  const refresh = $('btnSvcRefresh');
+  if (refresh) refresh.disabled = on;
   if (!on) renderService(SERVICE || {});
 }
 
@@ -2322,9 +2791,14 @@ function resetSvcPending() {
 }
 
 function scheduleServicePoll() {
-  if (SVC_TIMER) clearTimeout(SVC_TIMER);
+  if (SVC_TIMER != null) clearPageTimer(SVC_TIMER);
+  SVC_TIMER = null;
+  if (pageMinimized('workbuddy')) return;
+  const epoch = PAGE_EPOCH.workbuddy;
   const delay = (SERVICE && SERVICE.running) ? 20000 : 180000;
   SVC_TIMER = setTimeout(() => {
+    SVC_TIMER = null;
+    if (epoch !== PAGE_EPOCH.workbuddy || pageMinimized('workbuddy')) return;
     // 页面不可见、或停在 Qoder 页时不做无用查询：每次刷新都要起 PowerShell
     if (document.hidden || CURRENT_PAGE !== 'workbuddy') {
       scheduleServicePoll();
@@ -2335,12 +2809,15 @@ function scheduleServicePoll() {
 }
 
 function refreshService(silent) {
-  if (SVC_BUSY || SVC_REFRESHING) return Promise.resolve();
+  if (pageMinimized('workbuddy') || SVC_BUSY || SVC_REFRESHING) return Promise.resolve();
   SVC_REFRESHING = true;
+  const epoch = PAGE_EPOCH.workbuddy;
   const seq = ++SVC_REFRESH_SEQ;
-  $('btnSvcRefresh').disabled = true;
+  const refreshBtn = $('btnSvcRefresh');
+  if (refreshBtn) refreshBtn.disabled = true;
   return call('service_status')
     .then((s) => {
+      if (epoch !== PAGE_EPOCH.workbuddy || pageMinimized('workbuddy')) return;
       if (seq !== SVC_REFRESH_SEQ) return;
       renderService(s);
       if (!silent && s && s.ok === false) {
@@ -2348,29 +2825,39 @@ function refreshService(silent) {
       }
     })
     .catch((e) => {
+      if (epoch !== PAGE_EPOCH.workbuddy || pageMinimized('workbuddy')) return;
       if (seq !== SVC_REFRESH_SEQ) return;
       renderService({ supported: true, ok: false, error: String(e), tasks: [] });
       appendLog('读取脚本服务状态异常：' + e, 'err');
     })
     .finally(() => {
+      if (epoch !== PAGE_EPOCH.workbuddy) return;
       SVC_REFRESHING = false;
-      if (seq === SVC_REFRESH_SEQ) $('btnSvcRefresh').disabled = SVC_BUSY;
+      if (seq === SVC_REFRESH_SEQ) {
+        const b = $('btnSvcRefresh');
+        if (b) b.disabled = SVC_BUSY;
+      }
     });
 }
 
 function serviceAction(action) {
-  if (SVC_BUSY) return;
+  if (SVC_BUSY || pageMinimized('workbuddy')) return;
   const btn = $(SVC_BUTTONS[action]);
+  if (!btn) return;
+  const epoch = PAGE_EPOCH.workbuddy;
   const label = SVC_ACTION_LABEL[action] || action;
 
   if (SVC_CONFIRM[action] && SVC_PENDING !== action) {
     resetSvcPending();
     SVC_PENDING = action;
+    if (!btn.dataset) btn.dataset = {};
     btn.dataset.label = btn.textContent;
     btn.classList.add('confirm');
     btn.textContent = '确认' + label + '？';
     appendLog('待确认：' + label + '脚本服务（再次点击按钮执行）', 'warn');
-    setTimeout(() => { if (SVC_PENDING) resetSvcPending(); }, 8000);
+    setTimeout(() => {
+      if (epoch === PAGE_EPOCH.workbuddy && SVC_PENDING) resetSvcPending();
+    }, 8000);
     return;
   }
 
@@ -2380,6 +2867,7 @@ function serviceAction(action) {
 
   call('service_action', action)
     .then((r) => {
+      if (epoch !== PAGE_EPOCH.workbuddy || pageMinimized('workbuddy')) return;
       if (r && r.ok) {
         setServiceAlert('svcAlert', null);
         appendLog('脚本服务：' + (r.message || (label + '完成')), 'ok');
@@ -2395,11 +2883,13 @@ function serviceAction(action) {
       }
     })
     .catch((e) => {
+      if (epoch !== PAGE_EPOCH.workbuddy || pageMinimized('workbuddy')) return;
       setServiceAlert('svcAlert', { ok: false, error: '调用后台失败：' + e,
         code: 'ipc-failed' });
       appendLog('脚本服务调用失败：' + e, 'err');
     })
     .finally(() => {
+      if (epoch !== PAGE_EPOCH.workbuddy) return;
       SVC_BUSY = false;
       refreshService(true).finally(() => setServiceBusy(false));
     });
@@ -2441,6 +2931,7 @@ let QODER_SVC_BUSY = false;
 let QODER_SVC_PENDING = null;
 let QODER_SVC_REFRESHING = false;
 let QODER_SVC_TIMER = null;
+let QODER_SVC_SEQ = 0;
 
 function qoderNum(value) {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
@@ -2476,6 +2967,7 @@ function qoderSetDot(kind, detail, text) {
 }
 
 function renderQoderAccount(status, doctor) {
+  if (pageMinimized('qoder')) return;
   const box = $('qoderAccounts');
   if (!box) return;
   const at = $('qoderAccountAt');
@@ -2605,6 +3097,7 @@ function renderQoderAccount(status, doctor) {
 }
 
 function renderQoderCards(status, doctor) {
+  if (pageMinimized('qoder')) return;
   const campaigns = qoderBenefitCampaigns(status);
   const todo = campaigns.filter((c) => c.status === 'CLAIMABLE');
   const claimed = campaigns.filter((c) => c.status === 'CLAIMED');
@@ -2672,6 +3165,7 @@ function qoderCampaignTag(campaign) {
 }
 
 function renderQoderCampaigns(status) {
+  if (pageMinimized('qoder')) return;
   const box = $('qCampaigns');
   if (!box) return;
   const campaigns = (status && status.campaigns) || [];
@@ -2723,6 +3217,7 @@ function renderQoderCampaigns(status) {
 }
 
 function appendQoderLog(text, kind) {
+  if (pageMinimized('qoder')) return;
   const box = $('qoderLog');
   if (!box) return;
   kind = kind || classify(text);
@@ -2745,6 +3240,7 @@ function appendQoderLog(text, kind) {
 }
 
 function renderQoderLog(log) {
+  if (pageMinimized('qoder')) return;
   const box = $('qoderLog');
   if (!box) return;
   box.innerHTML = '';
@@ -2918,6 +3414,7 @@ function qoderSideEvent(status, doctor, healthy) {
 }
 
 function qoderSideState(status, doctor, healthy) {
+  if (pageMinimized('qoder')) return;
   const event = qoderSideEvent(status, doctor, healthy);
   qoderSetDot(event.kind, event.title, event.text);
 }
@@ -2950,6 +3447,7 @@ function recordQoderOutcome(payload, exit, error) {
 }
 
 function renderQoder(data) {
+  if (pageMinimized('qoder')) return;
   QODER_DATA = data || {};
   applyDesktopInfo({ qoder: QODER_DATA.desktop });
   const ok = QODER_DATA.ok !== false;
@@ -2988,8 +3486,9 @@ function renderQoder(data) {
 }
 
 function refreshQoder(silent) {
-  if (QODER_LOADING) return Promise.resolve();
+  if (pageMinimized('qoder') || QODER_LOADING) return Promise.resolve();
   QODER_LOADING = true;
+  const epoch = PAGE_EPOCH.qoder;
   const btns = [$('btnQoderRefresh'), $('btnQoderAccountRefresh'), $('btnQoderImport')];
   btns.forEach((b) => { if (b) b.disabled = true; });
   if (!QODER_DATA) {
@@ -2998,17 +3497,20 @@ function refreshQoder(silent) {
   if (!silent) appendQoderLog('正在读取 Qoder 账号、活动与日志…', 'meta');
   return call('qoder_monitor')
     .then((data) => {
+      if (epoch !== PAGE_EPOCH.qoder || pageMinimized('qoder')) return;
       QODER_LOADED = true;
       QODER_AT = Date.now();
       renderQoder(data);
     })
     .catch((e) => {
+      if (epoch !== PAGE_EPOCH.qoder || pageMinimized('qoder')) return;
       QODER_LOADED = true;
       QODER_AT = Date.now();
       renderQoder({ ok: false, error: String(e) });
       appendQoderLog('刷新 Qoder 监控失败：' + e, 'err');
     })
     .finally(() => {
+      if (epoch !== PAGE_EPOCH.qoder) return;
       QODER_LOADING = false;
       btns.forEach((b) => { if (b) b.disabled = false; });
     });
@@ -3016,12 +3518,14 @@ function refreshQoder(silent) {
 
 /** 重新导入本机 Qoder 账号：重读凭据后刷新账号与活动。 */
 function importQoderAccount(btn) {
-  if (QODER_LOADING || QODER_BUSY) return;
+  if (pageMinimized('qoder') || QODER_LOADING || QODER_BUSY) return;
+  const epoch = PAGE_EPOCH.qoder;
   const button = btn || $('btnQoderImport');
   if (button) button.disabled = true;
   appendQoderLog('正在重新导入 Qoder CN 账号并刷新凭据…', 'cmd');
   return call('qoder_import')
     .then((r) => {
+      if (epoch !== PAGE_EPOCH.qoder || pageMinimized('qoder')) return;
       if (!r || r.ok === false) {
         const reason = (r && (r.report || r.error)) || '未知错误';
         appendQoderLog('导入 Qoder 账号失败：' + reason, 'err');
@@ -3033,6 +3537,7 @@ function importQoderAccount(btn) {
       return refreshQoder(false);
     })
     .catch((e) => {
+      if (epoch !== PAGE_EPOCH.qoder || pageMinimized('qoder')) return;
       appendQoderLog('导入 Qoder 账号调用失败：' + e, 'err');
       qoderSetDot('exception', String(e));
     })
@@ -3052,23 +3557,27 @@ function qoderResetClaim() {
 }
 
 function qoderSetClaimBusy(on) {
+  if (pageMinimized('qoder')) return;
   QODER_BUSY = on;
   const top = $('btnQoderClaim');
   if (top) top.disabled = on;
   const importer = $('btnQoderImport');
   if (importer) importer.disabled = on;
   const checked = qoderClaimedToday(QODER_DATA && QODER_DATA.status);
-  document.querySelectorAll('#qoderAccounts .mini-btn').forEach((b) => {
-    if (b.textContent === '签到' || b.textContent === '已签到') {
-      b.disabled = on || checked;
-    } else {
-      b.disabled = on;
-    }
-  });
+  if (typeof document.querySelectorAll === 'function') {
+    document.querySelectorAll('#qoderAccounts .mini-btn').forEach((b) => {
+      if (b.textContent === '签到' || b.textContent === '已签到') {
+        b.disabled = on || checked;
+      } else {
+        b.disabled = on;
+      }
+    });
+  }
 }
 
 function qoderClaim(eventOrBtn) {
-  if (QODER_BUSY) return;
+  if (pageMinimized('qoder') || QODER_BUSY) return;
+  const epoch = PAGE_EPOCH.qoder;
   let btn = eventOrBtn;
   if (btn && btn.currentTarget) btn = btn.currentTarget;   // 顶栏按钮的事件对象
   if (!btn) btn = $('btnQoderClaim');
@@ -3087,7 +3596,9 @@ function qoderClaim(eventOrBtn) {
     btn.classList.add('confirm');
     btn.textContent = confirmText;
     appendQoderLog(confirmLog, 'warn');
-    setTimeout(qoderResetClaim, 8000);
+    setTimeout(() => {
+      if (epoch === PAGE_EPOCH.qoder) qoderResetClaim();
+    }, 8000);
     return;
   }
 
@@ -3097,6 +3608,7 @@ function qoderClaim(eventOrBtn) {
   appendQoderLog('正在领取 Qoder 今日 Credits…', 'cmd');
   call('qoder_claim')
     .then((r) => {
+      if (epoch !== PAGE_EPOCH.qoder || pageMinimized('qoder')) return;
       if (r && !r.ok) {
         qoderSetClaimBusy(false);
         appendQoderLog('领取未启动：' + (r.error || '未知错误'), 'err');
@@ -3104,12 +3616,14 @@ function qoderClaim(eventOrBtn) {
       }
     })
     .catch((e) => {
+      if (epoch !== PAGE_EPOCH.qoder || pageMinimized('qoder')) return;
       qoderSetClaimBusy(false);
       appendQoderLog('领取调用失败：' + e, 'err');
     });
 }
 
 function onQoderDone(data) {
+  if (pageMinimized('qoder')) return;
   qoderResetClaim();
   qoderSetClaimBusy(false);
   if (data) recordQoderOutcome(data.payload, data.exit, data.error);
@@ -3132,6 +3646,7 @@ function onQoderDone(data) {
 }
 
 function renderQoderService(s) {
+  if (pageMinimized('qoder')) return;
   QODER_SERVICE = s || {};
   const supported = QODER_SERVICE.supported !== false;
   const ok = QODER_SERVICE.ok !== false;
@@ -3139,6 +3654,7 @@ function renderQoderService(s) {
   const task = tasks[0] || {};
 
   const pill = $('qsvcState');
+  if (!pill) return;
   let pillText = '未检测';
   let pillKind = '';
   if (!supported) {
@@ -3163,35 +3679,41 @@ function renderQoderService(s) {
   pill.className = 'svc-pill ' + pillKind;
 
   const summary = $('qsvcSummary');
-  if (!supported) {
-    summary.textContent = 'Qoder 计划任务使用 Windows 任务计划程序，当前平台不支持。';
-  } else if (!ok) {
-    summary.textContent = '状态读取失败：' + (QODER_SERVICE.error || '未知错误');
-  } else if (!QODER_SERVICE.installed) {
-    summary.textContent = '尚未安装 QoderDailyCredits。点击「安装 / 修复」创建独立任务；'
-      + '它不会改动 WorkBuddy 的两个任务。';
-  } else if (QODER_SERVICE.enabled) {
-    summary.textContent = 'QoderDailyCredits 已启用'
-      + (QODER_SERVICE.next_run ? '，下次运行 ' + QODER_SERVICE.next_run : '') + '。';
-  } else {
-    summary.textContent = 'QoderDailyCredits 已安装但被停用；点击「启用」恢复自动领取。';
+  if (summary) {
+    if (!supported) {
+      summary.textContent = 'Qoder 计划任务使用 Windows 任务计划程序，当前平台不支持。';
+    } else if (!ok) {
+      summary.textContent = '状态读取失败：' + (QODER_SERVICE.error || '未知错误');
+    } else if (!QODER_SERVICE.installed) {
+      summary.textContent = '尚未安装 QoderDailyCredits。点击「安装 / 修复」创建独立任务；'
+        + '它不会改动 WorkBuddy 的两个任务。';
+    } else if (QODER_SERVICE.enabled) {
+      summary.textContent = 'QoderDailyCredits 已启用'
+        + (QODER_SERVICE.next_run ? '，下次运行 ' + QODER_SERVICE.next_run : '') + '。';
+    } else {
+      summary.textContent = 'QoderDailyCredits 已安装但被停用；点击「启用」恢复自动领取。';
+    }
   }
 
   syncServiceAlert('qsvcAlert', (supported && !ok) ? QODER_SERVICE : null,
     '读取 Qoder 计划任务状态');
 
   const box = $('qsvcTasks');
-  box.innerHTML = '';
-  tasks.forEach((t) => box.appendChild(makeServiceNode(t)));
+  if (box) {
+    box.innerHTML = '';
+    tasks.forEach((t) => box.appendChild(makeServiceNode(t)));
+  }
 
   const log = $('qsvcLog');
-  if (QODER_SERVICE.log && QODER_SERVICE.log.line) {
-    log.textContent = '最近日志 ' + (QODER_SERVICE.log.at || '') + ' · '
-      + QODER_SERVICE.log.line;
-    log.title = (QODER_SERVICE.log.path || '') + '\n' + QODER_SERVICE.log.line;
-  } else {
-    log.textContent = '';
-    log.title = '';
+  if (log) {
+    if (QODER_SERVICE.log && QODER_SERVICE.log.line) {
+      log.textContent = '最近日志 ' + (QODER_SERVICE.log.at || '') + ' · '
+        + QODER_SERVICE.log.line;
+      log.title = (QODER_SERVICE.log.path || '') + '\n' + QODER_SERVICE.log.line;
+    } else {
+      log.textContent = '';
+      log.title = '';
+    }
   }
 
   let taskText = '—';
@@ -3221,26 +3743,34 @@ function renderQoderService(s) {
   const anyEnabled = tasks.some((t) => t.installed && t.enabled);
   const canUse = supported && ok && !QODER_SVC_BUSY;
 
-  $('btnQSvcInstall').disabled = !canUse;
-  $('btnQSvcEnable').disabled = !canUse || !installed || !!QODER_SERVICE.enabled;
-  $('btnQSvcDisable').disabled = !canUse || !installed || !anyEnabled;
-  $('btnQSvcRun').disabled = !canUse || !installed || !anyEnabled;
-  $('btnQSvcStop').disabled = !canUse || !QODER_SERVICE.running;
-  $('btnQSvcUninstall').disabled = !canUse || !installed;
-  $('btnQSvcRefresh').disabled = QODER_SVC_BUSY;
+  const setBtn = (id, disabled) => {
+    const b = $(id);
+    if (b) b.disabled = disabled;
+  };
+  setBtn('btnQSvcInstall', !canUse);
+  setBtn('btnQSvcEnable', !canUse || !installed || !!QODER_SERVICE.enabled);
+  setBtn('btnQSvcDisable', !canUse || !installed || !anyEnabled);
+  setBtn('btnQSvcRun', !canUse || !installed || !anyEnabled);
+  setBtn('btnQSvcStop', !canUse || !QODER_SERVICE.running);
+  setBtn('btnQSvcUninstall', !canUse || !installed);
+  setBtn('btnQSvcRefresh', QODER_SVC_BUSY);
 }
 
 function setQoderServiceBusy(on) {
+  if (pageMinimized('qoder')) return;
   QODER_SVC_BUSY = on;
   const pill = $('qsvcState');
-  if (on) {
+  if (pill && on) {
     pill.textContent = '处理中…';
     pill.className = 'svc-pill busy';
   }
   Object.keys(QODER_SVC_BUTTONS).forEach((key) => {
-    if (on) $(QODER_SVC_BUTTONS[key]).disabled = true;
+    if (!on) return;
+    const b = $(QODER_SVC_BUTTONS[key]);
+    if (b) b.disabled = true;
   });
-  $('btnQSvcRefresh').disabled = on;
+  const refresh = $('btnQSvcRefresh');
+  if (refresh) refresh.disabled = on;
   if (!on) renderQoderService(QODER_SERVICE || {});
 }
 
@@ -3269,19 +3799,24 @@ function qoderLabel(action) {
 }
 
 function qoderServiceAction(action) {
-  if (QODER_SVC_BUSY) return;
+  if (QODER_SVC_BUSY || pageMinimized('qoder')) return;
   const btn = $(QODER_SVC_BUTTONS[action]);
+  if (!btn) return;
+  const epoch = PAGE_EPOCH.qoder;
   const label = qoderLabel(action);
 
   if ((action === 'install' || action === 'uninstall')
       && QODER_SVC_PENDING !== action) {
     resetQoderSvcPending();
     QODER_SVC_PENDING = action;
+    if (!btn.dataset) btn.dataset = {};
     btn.dataset.label = btn.textContent;
     btn.classList.add('confirm');
     btn.textContent = '确认' + label + '？';
     appendQoderLog('待确认：' + label + ' Qoder 计划任务（再次点击按钮执行）', 'warn');
-    setTimeout(() => { if (QODER_SVC_PENDING) resetQoderSvcPending(); }, 8000);
+    setTimeout(() => {
+      if (epoch === PAGE_EPOCH.qoder && QODER_SVC_PENDING) resetQoderSvcPending();
+    }, 8000);
     return;
   }
 
@@ -3290,6 +3825,7 @@ function qoderServiceAction(action) {
   appendQoderLog('Qoder 计划任务：' + label + '…', 'cmd');
   call('qoder_service_action', action)
     .then((r) => {
+      if (epoch !== PAGE_EPOCH.qoder || pageMinimized('qoder')) return;
       if (r && r.ok) {
         setServiceAlert('qsvcAlert', null);
         appendQoderLog('Qoder 计划任务：' + (r.message || (label + '完成')), 'ok');
@@ -3302,42 +3838,61 @@ function qoderServiceAction(action) {
       else return refreshQoderService(true);
     })
     .catch((e) => {
+      if (epoch !== PAGE_EPOCH.qoder || pageMinimized('qoder')) return;
       setServiceAlert('qsvcAlert', { ok: false, error: '调用后台失败：' + e,
         code: 'ipc-failed' });
       appendQoderLog('Qoder 计划任务调用失败：' + e, 'err');
     })
     .finally(() => {
+      if (epoch !== PAGE_EPOCH.qoder) return;
       QODER_SVC_BUSY = false;
       refreshQoderService(true).finally(() => setQoderServiceBusy(false));
     });
 }
 
 function refreshQoderService(silent) {
-  if (QODER_SVC_BUSY || QODER_SVC_REFRESHING) return Promise.resolve();
+  if (pageMinimized('qoder') || QODER_SVC_BUSY || QODER_SVC_REFRESHING) {
+    return Promise.resolve();
+  }
   QODER_SVC_REFRESHING = true;
+  const epoch = PAGE_EPOCH.qoder;
+  const seq = ++QODER_SVC_SEQ;
   const btn = $('btnQSvcRefresh');
   if (btn) btn.disabled = true;
   return call('qoder_service_status')
     .then((s) => {
+      if (epoch !== PAGE_EPOCH.qoder || seq !== QODER_SVC_SEQ) return;
+      if (pageMinimized('qoder')) return;
       renderQoderService(s);
       if (!silent && s && s.ok === false) {
         appendQoderLog('读取 Qoder 计划任务失败：' + (s.error || '未知错误'), 'err');
       }
     })
     .catch((e) => {
+      if (epoch !== PAGE_EPOCH.qoder || seq !== QODER_SVC_SEQ) return;
+      if (pageMinimized('qoder')) return;
       renderQoderService({ supported: true, ok: false, error: String(e), tasks: [] });
       appendQoderLog('读取 Qoder 计划任务异常：' + e, 'err');
     })
     .finally(() => {
+      if (epoch !== PAGE_EPOCH.qoder) return;
       QODER_SVC_REFRESHING = false;
-      if (btn) btn.disabled = QODER_SVC_BUSY;
+      if (seq === QODER_SVC_SEQ) {
+        const refresh = $('btnQSvcRefresh');
+        if (refresh) refresh.disabled = QODER_SVC_BUSY;
+      }
     });
 }
 
 function scheduleQoderServicePoll() {
-  if (QODER_SVC_TIMER) clearTimeout(QODER_SVC_TIMER);
+  if (QODER_SVC_TIMER) clearPageTimer(QODER_SVC_TIMER);
+  QODER_SVC_TIMER = null;
+  if (pageMinimized('qoder')) return;
+  const epoch = PAGE_EPOCH.qoder;
   const delay = (QODER_SERVICE && QODER_SERVICE.running) ? 20000 : 180000;
   QODER_SVC_TIMER = setTimeout(() => {
+    QODER_SVC_TIMER = null;
+    if (epoch !== PAGE_EPOCH.qoder || pageMinimized('qoder')) return;
     if (document.hidden || CURRENT_PAGE !== 'qoder') {
       scheduleQoderServicePoll();
       return;
@@ -3694,13 +4249,14 @@ function traeSideEvent() {
 }
 
 function traeSideState() {
+  if (pageMinimized('trae')) return;
   const event = traeSideEvent();
   traeSetDot(event.kind, event.title, event.text);
 }
 
 /** 记录 Trae 一键签到结果；当天有效。 */
 function recordTraeOutcome(kind, payload, exit, error) {
-  if (kind !== 'checkin') return;
+  if (pageMinimized('trae') || kind !== 'checkin') return;
   const p = payload && typeof payload === 'object' ? payload : {};
   const result = String(p.result || '').toUpperCase();
   const report = p.report || p.error || error || result;
@@ -3729,6 +4285,7 @@ function recordTraeOutcome(kind, payload, exit, error) {
 }
 
 function renderTraeCards(data) {
+  if (pageMinimized('trae')) return;
   const active = traeActive(data);
   const history = data.history || null;
   const accounts = data.accounts || [];
@@ -3754,6 +4311,7 @@ function renderTraeCards(data) {
 }
 
 function renderTraeAccounts(data) {
+  if (pageMinimized('trae')) return;
   const box = $('traeAccounts');
   if (!box) return;
   const accounts = data.accounts || [];
@@ -3885,6 +4443,7 @@ function renderTraeAccounts(data) {
 }
 
 function renderTraeKv(data) {
+  if (pageMinimized('trae')) return;
   const kv = $('traeKv');
   if (!kv) return;
   const active = traeActive(data);
@@ -3909,6 +4468,7 @@ function renderTraeKv(data) {
 }
 
 function renderTraeCalendar(data) {
+  if (pageMinimized('trae')) return;
   const box = $('traeCal');
   if (!box) return;
   const active = traeActive(data);
@@ -4026,6 +4586,7 @@ function traeTable(headers, rows, emptyText) {
 }
 
 function renderTraeHistory(data) {
+  if (pageMinimized('trae')) return;
   const box = $('traeHistory');
   if (!box) return;
   const active = traeActive(data);
@@ -4070,6 +4631,7 @@ function renderTraeHistory(data) {
 }
 
 function renderTraeUsage(data) {
+  if (pageMinimized('trae')) return;
   const active = traeActive(data);
   const usage = data.usage || null;
   const summary = $('traeUsageSummary');
@@ -4204,6 +4766,7 @@ function renderTraeUsage(data) {
 }
 
 function appendTraeLog(text, kind) {
+  if (pageMinimized('trae')) return;
   const box = $('traeLog');
   if (!box) return;
   kind = kind || classify(text);
@@ -4226,6 +4789,7 @@ function appendTraeLog(text, kind) {
 }
 
 function renderTraeLog(log) {
+  if (pageMinimized('trae')) return;
   const box = $('traeLog');
   if (!box) return;
   box.innerHTML = '';
@@ -4235,6 +4799,7 @@ function renderTraeLog(log) {
 }
 
 function renderTrae(data) {
+  if (pageMinimized('trae')) return;
   TRAE_DATA = data || {};
   applyDesktopInfo({ trae: TRAE_DATA.desktop });
   const ok = TRAE_DATA.ok !== false;
@@ -4249,9 +4814,12 @@ function renderTrae(data) {
     traeEmpty($('traeCal'), 'Trae 监控不可用');
     traeEmpty($('traeUsageSummary'), 'Trae 监控不可用');
     traeEmpty($('traeHistory'), 'Trae 监控不可用');
-    $('traeModels').innerHTML = '';
-    $('traeSessions').innerHTML = '';
-    $('traeExpiring').textContent = '';
+    const models = $('traeModels');
+    if (models) models.innerHTML = '';
+    const sessions = $('traeSessions');
+    if (sessions) sessions.innerHTML = '';
+    const expiring = $('traeExpiring');
+    if (expiring) expiring.textContent = '';
     renderTraeLog(TRAE_DATA.log);
     if (!TRAE_DATA.busy && TRAE_DATA.error) {
       appendTraeLog('Trae 监控不可用：' + TRAE_DATA.error, 'err');
@@ -4299,8 +4867,9 @@ function renderTrae(data) {
 }
 
 function refreshTrae(silent) {
-  if (TRAE_LOADING) return Promise.resolve();
+  if (pageMinimized('trae') || TRAE_LOADING) return Promise.resolve();
   TRAE_LOADING = true;
+  const epoch = PAGE_EPOCH.trae;
   const btn = $('btnTraeRefresh');
   if (btn) btn.disabled = true;
   if (!TRAE_DATA) {
@@ -4309,6 +4878,7 @@ function refreshTrae(silent) {
   if (!silent) appendTraeLog('正在读取 Trae 账号、签到历史、用量与日志…', 'meta');
   return call('trae_monitor')
     .then((data) => {
+      if (epoch !== PAGE_EPOCH.trae || pageMinimized('trae')) return;
       if (data && data.busy && TRAE_DATA && !(data.accounts || []).length) {
         TRAE_DATA.log = data.log || TRAE_DATA.log;
         TRAE_DATA.busy = true;
@@ -4321,25 +4891,28 @@ function refreshTrae(silent) {
       renderTrae(data);
     })
     .catch((e) => {
+      if (epoch !== PAGE_EPOCH.trae || pageMinimized('trae')) return;
       TRAE_LOADED = true;
       TRAE_AT = Date.now();
       renderTrae({ ok: false, error: String(e), log: null });
       appendTraeLog('刷新 Trae 监控失败：' + e, 'err');
     })
     .finally(() => {
+      if (epoch !== PAGE_EPOCH.trae) return;
       TRAE_LOADING = false;
       if (btn) btn.disabled = false;
     });
 }
 
 function setTraeAvailability(on) {
+  if (pageMinimized('trae')) return;
   const ids = ['btnTraeCheckin', 'btnTraeImport', 'btnTraeAdd',
     'btnTraeSettings', 'btnTraeAccountsRefresh', 'btnTraeUsage'];
   ids.forEach((id) => {
     const btn = $(id);
     if (btn) btn.disabled = !on;
   });
-  if (!on) {
+  if (!on && typeof document.querySelectorAll === 'function') {
     document.querySelectorAll('#traeAccounts [data-trae-action]').forEach((b) => {
       b.disabled = true;
     });
@@ -4347,6 +4920,7 @@ function setTraeAvailability(on) {
 }
 
 function setTraeBusy(on, label) {
+  if (pageMinimized('trae')) return;
   TRAE_BUSY = !!on;
   TRAE_BUSY_LABEL = on ? (label || '处理中') : '';
   const ids = ['btnTraeCheckin', 'btnTraeImport', 'btnTraeAdd',
@@ -4356,9 +4930,11 @@ function setTraeBusy(on, label) {
     const btn = $(id);
     if (btn) btn.disabled = !available || on;
   });
-  document.querySelectorAll('#traeAccounts [data-trae-action]').forEach((b) => {
-    b.disabled = on;
-  });
+  if (typeof document.querySelectorAll === 'function') {
+    document.querySelectorAll('#traeAccounts [data-trae-action]').forEach((b) => {
+      b.disabled = on;
+    });
+  }
   if (on) traeSetDot('busy', TRAE_BUSY_LABEL || 'Trae 任务正在执行',
     (TRAE_BUSY_LABEL || '任务执行中') + '…');
   else traeSideState();
@@ -4375,7 +4951,8 @@ function traeResetCheckin() {
 }
 
 function traeCheckin() {
-  if (TRAE_BUSY) return;
+  if (pageMinimized('trae') || TRAE_BUSY) return;
+  const epoch = PAGE_EPOCH.trae;
   const btn = $('btnTraeCheckin');
   if (!TRAE_PENDING) {
     TRAE_PENDING = true;
@@ -4384,7 +4961,9 @@ function traeCheckin() {
       btn.textContent = '确认签到？点此执行';
     }
     appendTraeLog('待确认：再次点击会真实调用 Trae 签到接口，逐个账号签到', 'warn');
-    setTimeout(traeResetCheckin, 8000);
+    setTimeout(() => {
+      if (epoch === PAGE_EPOCH.trae) traeResetCheckin();
+    }, 8000);
     return;
   }
   traeResetCheckin();
@@ -4392,7 +4971,8 @@ function traeCheckin() {
 }
 
 function startTraeTask(kind, accountId, days) {
-  if (TRAE_BUSY) return;
+  if (pageMinimized('trae') || TRAE_BUSY) return;
+  const epoch = PAGE_EPOCH.trae;
   const labels = {
     checkin: '正在签到',
     refresh: '正在刷新账号状态',
@@ -4412,18 +4992,21 @@ function startTraeTask(kind, accountId, days) {
 
   return request
     .then((r) => {
+      if (epoch !== PAGE_EPOCH.trae || pageMinimized('trae')) return;
       if (r && r.ok === false) {
         setTraeBusy(false);
         appendTraeLog('未能启动：' + (r.error || '未知错误'), 'err');
       }
     })
     .catch((e) => {
+      if (epoch !== PAGE_EPOCH.trae || pageMinimized('trae')) return;
       setTraeBusy(false);
       appendTraeLog(label + '调用失败：' + e, 'err');
     });
 }
 
 function traeRefreshAccounts() {
+  if (pageMinimized('trae')) return;
   if (!(TRAE_DATA && (TRAE_DATA.accounts || []).length)) {
     appendTraeLog('还没有 Trae 账号，请先导入账号或添加账号', 'warn');
     return;
@@ -4432,10 +5015,12 @@ function traeRefreshAccounts() {
 }
 
 function traeImport() {
+  if (pageMinimized('trae')) return;
   startTraeTask('import', null);
 }
 
 function traeSyncUsage() {
+  if (pageMinimized('trae')) return;
   if (!(TRAE_DATA && (TRAE_DATA.accounts || []).length)) {
     appendTraeLog('还没有 Trae 账号，无法同步用量', 'warn');
     return;
@@ -4454,7 +5039,8 @@ function resetTraeAccountPending() {
 }
 
 function traeAccountAction(action, id) {
-  if (TRAE_BUSY) return;
+  if (pageMinimized('trae') || TRAE_BUSY) return;
+  const epoch = PAGE_EPOCH.trae;
   const account = traeAccountById(id);
   if (!account) return;
 
@@ -4477,7 +5063,9 @@ function traeAccountAction(action, id) {
         + (action === 'remove' ? '确认删除'
           : action === 'renew_device' ? '确认换设备' : '确认签到')
         + '」会修改本地 Trae 账号或服务端签到状态', 'warn');
-      setTimeout(resetTraeAccountPending, 8000);
+      setTimeout(() => {
+        if (epoch === PAGE_EPOCH.trae) resetTraeAccountPending();
+      }, 8000);
       return;
     }
     TRAE_ACCOUNT_PENDING = null;
@@ -4498,6 +5086,7 @@ function traeAccountAction(action, id) {
   setTraeBusy(true, '正在保存账号设置…');
   call('trae_account_action', actionName, id, payload)
     .then((r) => {
+      if (epoch !== PAGE_EPOCH.trae || pageMinimized('trae')) return;
       if (r && r.ok) {
         appendTraeLog('账号「' + (account.display || '') + '」：'
           + (r.report || '操作完成'), 'ok');
@@ -4505,14 +5094,19 @@ function traeAccountAction(action, id) {
         appendTraeLog('账号操作失败：' + ((r && (r.error || r.report)) || '未知错误'), 'err');
       }
     })
-    .catch((e) => appendTraeLog('账号操作调用失败：' + e, 'err'))
+    .catch((e) => {
+      if (epoch !== PAGE_EPOCH.trae || pageMinimized('trae')) return;
+      appendTraeLog('账号操作调用失败：' + e, 'err');
+    })
     .finally(() => {
+      if (epoch !== PAGE_EPOCH.trae) return;
       setTraeBusy(false);
       refreshTrae(true);
     });
 }
 
 function onTraeDone(data) {
+  if (pageMinimized('trae')) return;
   const kind = data && data.kind ? data.kind : '';
   const payload = data && data.payload ? data.payload : null;
   recordTraeOutcome(kind, payload, data && data.exit, data && data.error);
@@ -4553,6 +5147,7 @@ function onTraeDone(data) {
 }
 
 function renderTraeService(s) {
+  if (pageMinimized('trae')) return;
   TRAE_SERVICE = s || {};
   const supported = TRAE_SERVICE.supported !== false;
   const ok = TRAE_SERVICE.ok !== false;
@@ -4560,6 +5155,7 @@ function renderTraeService(s) {
   const task = tasks[0] || {};
 
   const pill = $('tsvcState');
+  if (!pill) return;
   let pillText = '未检测';
   let pillKind = '';
   if (!supported) {
@@ -4585,33 +5181,39 @@ function renderTraeService(s) {
 
   const summary = $('tsvcSummary');
   const autoTime = (TRAE_DATA && TRAE_DATA.settings && TRAE_DATA.settings.auto_time) || '08:05';
-  if (!supported) {
-    summary.textContent = 'Trae 计划任务使用 Windows 任务计划程序，当前平台不支持。';
-  } else if (!ok) {
-    summary.textContent = '状态读取失败：' + (TRAE_SERVICE.error || '未知错误');
-  } else if (!TRAE_SERVICE.installed) {
-    summary.textContent = '尚未安装 TraeDailyCheckin。点击「安装 / 修复」创建独立任务，'
-      + '默认从 ' + autoTime + ' 起每天运行 5 次；不会改动 WorkBuddy / Qoder 的任务。';
-  } else if (TRAE_SERVICE.enabled) {
-    summary.textContent = 'TraeDailyCheckin 已启用'
-      + (TRAE_SERVICE.next_run ? '，下次运行 ' + TRAE_SERVICE.next_run : '')
-      + '。';
-  } else {
-    summary.textContent = 'TraeDailyCheckin 已安装但被停用；点击「启用」恢复自动签到。';
+  if (summary) {
+    if (!supported) {
+      summary.textContent = 'Trae 计划任务使用 Windows 任务计划程序，当前平台不支持。';
+    } else if (!ok) {
+      summary.textContent = '状态读取失败：' + (TRAE_SERVICE.error || '未知错误');
+    } else if (!TRAE_SERVICE.installed) {
+      summary.textContent = '尚未安装 TraeDailyCheckin。点击「安装 / 修复」创建独立任务，'
+        + '默认从 ' + autoTime + ' 起每天运行 5 次；不会改动 WorkBuddy / Qoder 的任务。';
+    } else if (TRAE_SERVICE.enabled) {
+      summary.textContent = 'TraeDailyCheckin 已启用'
+        + (TRAE_SERVICE.next_run ? '，下次运行 ' + TRAE_SERVICE.next_run : '')
+        + '。';
+    } else {
+      summary.textContent = 'TraeDailyCheckin 已安装但被停用；点击「启用」恢复自动签到。';
+    }
   }
 
   const box = $('tsvcTasks');
-  box.innerHTML = '';
-  tasks.forEach((t) => box.appendChild(makeServiceNode(t)));
+  if (box) {
+    box.innerHTML = '';
+    tasks.forEach((t) => box.appendChild(makeServiceNode(t)));
+  }
 
   const log = $('tsvcLog');
-  if (TRAE_SERVICE.log && TRAE_SERVICE.log.line) {
-    log.textContent = '最近日志 ' + (TRAE_SERVICE.log.at || '') + ' · '
-      + TRAE_SERVICE.log.line;
-    log.title = (TRAE_SERVICE.log.path || '') + '\n' + TRAE_SERVICE.log.line;
-  } else {
-    log.textContent = '';
-    log.title = '';
+  if (log) {
+    if (TRAE_SERVICE.log && TRAE_SERVICE.log.line) {
+      log.textContent = '最近日志 ' + (TRAE_SERVICE.log.at || '') + ' · '
+        + TRAE_SERVICE.log.line;
+      log.title = (TRAE_SERVICE.log.path || '') + '\n' + TRAE_SERVICE.log.line;
+    } else {
+      log.textContent = '';
+      log.title = '';
+    }
   }
 
   syncServiceAlert('tsvcAlert', (supported && !ok) ? TRAE_SERVICE : null,
@@ -4645,26 +5247,34 @@ function renderTraeService(s) {
   const anyEnabled = tasks.some((t) => t.installed && t.enabled);
   const canUse = supported && ok && !TRAE_SVC_BUSY;
 
-  $('btnTSvcInstall').disabled = !canUse;
-  $('btnTSvcEnable').disabled = !canUse || !installed || !!TRAE_SERVICE.enabled;
-  $('btnTSvcDisable').disabled = !canUse || !installed || !anyEnabled;
-  $('btnTSvcRun').disabled = !canUse || !installed || !anyEnabled;
-  $('btnTSvcStop').disabled = !canUse || !TRAE_SERVICE.running;
-  $('btnTSvcUninstall').disabled = !canUse || !installed;
-  $('btnTSvcRefresh').disabled = TRAE_SVC_BUSY;
+  const setBtn = (id, disabled) => {
+    const b = $(id);
+    if (b) b.disabled = disabled;
+  };
+  setBtn('btnTSvcInstall', !canUse);
+  setBtn('btnTSvcEnable', !canUse || !installed || !!TRAE_SERVICE.enabled);
+  setBtn('btnTSvcDisable', !canUse || !installed || !anyEnabled);
+  setBtn('btnTSvcRun', !canUse || !installed || !anyEnabled);
+  setBtn('btnTSvcStop', !canUse || !TRAE_SERVICE.running);
+  setBtn('btnTSvcUninstall', !canUse || !installed);
+  setBtn('btnTSvcRefresh', TRAE_SVC_BUSY);
 }
 
 function setTraeServiceBusy(on) {
+  if (pageMinimized('trae')) return;
   TRAE_SVC_BUSY = on;
   const pill = $('tsvcState');
-  if (on) {
+  if (pill && on) {
     pill.textContent = '处理中…';
     pill.className = 'svc-pill busy';
   }
   Object.keys(TRAE_SVC_BUTTONS).forEach((key) => {
-    if (on) $(TRAE_SVC_BUTTONS[key]).disabled = true;
+    if (!on) return;
+    const b = $(TRAE_SVC_BUTTONS[key]);
+    if (b) b.disabled = true;
   });
-  $('btnTSvcRefresh').disabled = on;
+  const refresh = $('btnTSvcRefresh');
+  if (refresh) refresh.disabled = on;
   if (!on) renderTraeService(TRAE_SERVICE || {});
 }
 
@@ -4682,18 +5292,23 @@ function resetTraeSvcPending() {
 }
 
 function traeServiceAction(action) {
-  if (TRAE_SVC_BUSY) return;
+  if (TRAE_SVC_BUSY || pageMinimized('trae')) return;
   const btn = $(TRAE_SVC_BUTTONS[action]);
+  if (!btn) return;
+  const epoch = PAGE_EPOCH.trae;
   const label = TRAE_SVC_ACTION_LABEL[action] || action;
 
   if (TRAE_SVC_CONFIRM[action] && TRAE_SVC_PENDING !== action) {
     resetTraeSvcPending();
     TRAE_SVC_PENDING = action;
+    if (!btn.dataset) btn.dataset = {};
     btn.dataset.label = btn.textContent;
     btn.classList.add('confirm');
     btn.textContent = '确认' + label + '？';
     appendTraeLog('待确认：' + label + ' Trae 计划任务（再次点击按钮执行）', 'warn');
-    setTimeout(() => { if (TRAE_SVC_PENDING) resetTraeSvcPending(); }, 8000);
+    setTimeout(() => {
+      if (epoch === PAGE_EPOCH.trae && TRAE_SVC_PENDING) resetTraeSvcPending();
+    }, 8000);
     return;
   }
 
@@ -4702,6 +5317,7 @@ function traeServiceAction(action) {
   appendTraeLog('Trae 计划任务：' + label + '…', 'cmd');
   call('trae_service_action', action)
     .then((r) => {
+      if (epoch !== PAGE_EPOCH.trae || pageMinimized('trae')) return;
       if (r && r.ok) {
         setServiceAlert('tsvcAlert', null);
         appendTraeLog('Trae 计划任务：' + (r.message || (label + '完成')), 'ok');
@@ -4714,36 +5330,44 @@ function traeServiceAction(action) {
       else return refreshTraeService(true);
     })
     .catch((e) => {
+      if (epoch !== PAGE_EPOCH.trae || pageMinimized('trae')) return;
       setServiceAlert('tsvcAlert', { ok: false, error: '调用后台失败：' + e,
         code: 'ipc-failed' });
       appendTraeLog('Trae 计划任务调用失败：' + e, 'err');
     })
     .finally(() => {
+      if (epoch !== PAGE_EPOCH.trae) return;
       TRAE_SVC_BUSY = false;
       refreshTraeService(true).finally(() => setTraeServiceBusy(false));
     });
 }
 
 function refreshTraeService(silent) {
-  if (TRAE_SVC_BUSY || TRAE_SVC_REFRESHING) return Promise.resolve();
+  if (pageMinimized('trae') || TRAE_SVC_BUSY || TRAE_SVC_REFRESHING) {
+    return Promise.resolve();
+  }
   TRAE_SVC_REFRESHING = true;
+  const epoch = PAGE_EPOCH.trae;
   const seq = ++TRAE_SVC_SEQ;
   const btn = $('btnTSvcRefresh');
   if (btn) btn.disabled = true;
   return call('trae_service_status')
     .then((s) => {
-      if (seq !== TRAE_SVC_SEQ) return;
+      if (epoch !== PAGE_EPOCH.trae || seq !== TRAE_SVC_SEQ) return;
+      if (pageMinimized('trae')) return;
       renderTraeService(s);
       if (!silent && s && s.ok === false) {
         appendTraeLog('读取 Trae 计划任务失败：' + (s.error || '未知错误'), 'err');
       }
     })
     .catch((e) => {
-      if (seq !== TRAE_SVC_SEQ) return;
+      if (epoch !== PAGE_EPOCH.trae || seq !== TRAE_SVC_SEQ) return;
+      if (pageMinimized('trae')) return;
       renderTraeService({ supported: true, ok: false, error: String(e), tasks: [] });
       appendTraeLog('读取 Trae 计划任务异常：' + e, 'err');
     })
     .finally(() => {
+      if (epoch !== PAGE_EPOCH.trae) return;
       TRAE_SVC_REFRESHING = false;
       if (seq === TRAE_SVC_SEQ) {
         const refresh = $('btnTSvcRefresh');
@@ -4753,9 +5377,14 @@ function refreshTraeService(silent) {
 }
 
 function scheduleTraeServicePoll() {
-  if (TRAE_SVC_TIMER) clearTimeout(TRAE_SVC_TIMER);
+  if (TRAE_SVC_TIMER) clearPageTimer(TRAE_SVC_TIMER);
+  TRAE_SVC_TIMER = null;
+  if (pageMinimized('trae')) return;
+  const epoch = PAGE_EPOCH.trae;
   const delay = (TRAE_SERVICE && TRAE_SERVICE.running) ? 20000 : 180000;
   TRAE_SVC_TIMER = setTimeout(() => {
+    TRAE_SVC_TIMER = null;
+    if (epoch !== PAGE_EPOCH.trae || pageMinimized('trae')) return;
     if (document.hidden || CURRENT_PAGE !== 'trae') {
       scheduleTraeServicePoll();
       return;
@@ -5189,12 +5818,14 @@ function wbaiSideEvent() {
 }
 
 function wbaiSideState() {
+  if (pageMinimized('workbuddy-ai')) return;
   const event = wbaiSideEvent();
   wbaiSetDot(event.kind, event.title, event.text);
 }
 
 /** 记录 AI 版签到 / 成长中心结果；当天有效。 */
 function recordWbaiOutcome(action, payload, exit, error) {
+  if (pageMinimized('workbuddy-ai')) return;
   if (action !== 'claim' && action !== 'auto' && action !== 'growth') return;
   const p = payload && typeof payload === 'object' ? payload : {};
   const result = String(p.result || '').toUpperCase();
@@ -5242,6 +5873,7 @@ function recordWbaiOutcome(action, payload, exit, error) {
 }
 
 function renderWbaiCards(data) {
+  if (pageMinimized('workbuddy-ai')) return;
   const accounts = data.accounts || [];
   const local = data.local || {};
   const history = data.history || null;
@@ -5301,6 +5933,7 @@ function wbaiAccountButton(action, name, label, title, extraClass, disabled, con
 }
 
 function renderWbaiAccounts(data) {
+  if (pageMinimized('workbuddy-ai')) return;
   const box = $('wbaiAccounts');
   if (!box) return;
   const accounts = data.accounts || [];
@@ -5437,6 +6070,7 @@ function renderWbaiAccounts(data) {
 }
 
 function renderWbaiKv(data) {
+  if (pageMinimized('workbuddy-ai')) return;
   const kv = $('wbaiKv');
   if (!kv) return;
   const accounts = data.accounts || [];
@@ -5506,6 +6140,7 @@ function syncWbaiAccountFilter(select, data) {
 }
 
 function renderWbaiCalendar(data) {
+  if (pageMinimized('workbuddy-ai')) return;
   const box = $('wbaiCal');
   if (!box) return;
   const select = $('wbaiCalAccount');
@@ -5582,6 +6217,7 @@ function renderWbaiCalendar(data) {
 }
 
 function renderWbaiHistory(data) {
+  if (pageMinimized('workbuddy-ai')) return;
   const box = $('wbaiHistory');
   if (!box) return;
   const history = data.history || {};
@@ -5608,6 +6244,7 @@ function renderWbaiHistory(data) {
 }
 
 function appendWbaiLog(text, kind) {
+  if (pageMinimized('workbuddy-ai')) return;
   const box = $('wbaiLog');
   if (!box) return;
   kind = kind || classify(text);
@@ -5630,6 +6267,7 @@ function appendWbaiLog(text, kind) {
 }
 
 function renderWbaiLog(log) {
+  if (pageMinimized('workbuddy-ai')) return;
   const box = $('wbaiLog');
   if (!box) return;
   box.innerHTML = '';
@@ -5639,6 +6277,7 @@ function renderWbaiLog(log) {
 }
 
 function renderWbai(data) {
+  if (pageMinimized('workbuddy-ai')) return;
   WBAI_DATA = data || {};
   applyDesktopInfo({ 'workbuddy-ai': WBAI_DATA.desktop });
   const ok = WBAI_DATA.ok !== false;
@@ -5696,8 +6335,9 @@ function renderWbai(data) {
 }
 
 function refreshWbai(silent) {
-  if (WBAI_LOADING) return Promise.resolve();
+  if (pageMinimized('workbuddy-ai') || WBAI_LOADING) return Promise.resolve();
   WBAI_LOADING = true;
+  const epoch = PAGE_EPOCH['workbuddy-ai'];
   const btn = $('btnWbaiRefresh');
   if (btn) btn.disabled = true;
   if (!WBAI_DATA) {
@@ -5706,6 +6346,7 @@ function refreshWbai(silent) {
   if (!silent) appendWbaiLog('正在读取 WorkBuddy AI 版账号、本月签到历史与日志…', 'meta');
   return call('workbuddy_ai_monitor')
     .then((data) => {
+      if (epoch !== PAGE_EPOCH['workbuddy-ai'] || pageMinimized('workbuddy-ai')) return;
       if (data && data.busy && WBAI_DATA && !(data.accounts || []).length) {
         WBAI_DATA.log = data.log || WBAI_DATA.log;
         WBAI_DATA.busy = true;
@@ -5718,25 +6359,28 @@ function refreshWbai(silent) {
       renderWbai(data);
     })
     .catch((e) => {
+      if (epoch !== PAGE_EPOCH['workbuddy-ai'] || pageMinimized('workbuddy-ai')) return;
       WBAI_LOADED = true;
       WBAI_AT = Date.now();
       renderWbai({ ok: false, error: String(e), log: null });
       appendWbaiLog('刷新 WorkBuddy AI 版监控失败：' + e, 'err');
     })
     .finally(() => {
+      if (epoch !== PAGE_EPOCH['workbuddy-ai']) return;
       WBAI_LOADING = false;
       if (btn) btn.disabled = false;
     });
 }
 
 function setWbaiAvailability(on) {
+  if (pageMinimized('workbuddy-ai')) return;
   const ids = ['btnWbaiClaim', 'btnWbaiGrowth', 'btnWbaiImport',
     'btnWbaiAccountsRefresh'];
   ids.forEach((id) => {
     const btn = $(id);
     if (btn) btn.disabled = !on;
   });
-  if (!on) {
+  if (!on && typeof document.querySelectorAll === 'function') {
     document.querySelectorAll('#wbaiAccounts [data-wbai-action]').forEach((b) => {
       b.disabled = true;
     });
@@ -5744,6 +6388,7 @@ function setWbaiAvailability(on) {
 }
 
 function setWbaiBusy(on, label) {
+  if (pageMinimized('workbuddy-ai')) return;
   WBAI_BUSY = !!on;
   WBAI_BUSY_LABEL = on ? (label || '处理中') : '';
   const ids = ['btnWbaiClaim', 'btnWbaiGrowth', 'btnWbaiImport',
@@ -5753,15 +6398,17 @@ function setWbaiBusy(on, label) {
     const btn = $(id);
     if (btn) btn.disabled = !available || on;
   });
-  document.querySelectorAll('#wbaiAccounts [data-wbai-action]').forEach((b) => {
-    if (on || !available) {
-      b.disabled = true;
-      return;
-    }
-    const action = b.dataset.wbaiAction;
-    const account = wbaiAccountByName(b.dataset.wbaiName);
-    b.disabled = action === 'claim' && wbaiIsChecked(account, wbaiToday());
-  });
+  if (typeof document.querySelectorAll === 'function') {
+    document.querySelectorAll('#wbaiAccounts [data-wbai-action]').forEach((b) => {
+      if (on || !available) {
+        b.disabled = true;
+        return;
+      }
+      const action = b.dataset.wbaiAction;
+      const account = wbaiAccountByName(b.dataset.wbaiName);
+      b.disabled = action === 'claim' && wbaiIsChecked(account, wbaiToday());
+    });
+  }
   if (on) {
     wbaiSetDot('busy', WBAI_BUSY_LABEL || 'WorkBuddy AI 版任务正在执行',
       (WBAI_BUSY_LABEL || '任务执行中') + '…');
@@ -5786,8 +6433,9 @@ function wbaiResetPending() {
 }
 
 function wbaiAction(action) {
-  if (WBAI_BUSY) return;
+  if (pageMinimized('workbuddy-ai') || WBAI_BUSY) return;
   if (WBAI_DATA && WBAI_DATA.ok === false) return;
+  const epoch = PAGE_EPOCH['workbuddy-ai'];
   const btn = wbaiPendingButton(action);
   if (WBAI_PENDING !== action) {
     wbaiResetPending();
@@ -5798,7 +6446,9 @@ function wbaiAction(action) {
     }
     appendWbaiLog('待确认：再次点击会真实调用 WorkBuddy AI 版'
       + (action === 'growth' ? '成长中心接口，逐个账号领取积分' : '签到接口，逐个账号签到'), 'warn');
-    setTimeout(wbaiResetPending, 8000);
+    setTimeout(() => {
+      if (epoch === PAGE_EPOCH['workbuddy-ai']) wbaiResetPending();
+    }, 8000);
     return;
   }
   wbaiResetPending();
@@ -5808,7 +6458,8 @@ function wbaiAction(action) {
 }
 
 function wbaiRun(action, account) {
-  if (WBAI_BUSY) return;
+  if (pageMinimized('workbuddy-ai') || WBAI_BUSY) return;
+  const epoch = PAGE_EPOCH['workbuddy-ai'];
   const labels = {
     status: '正在刷新状态',
     claim: '正在签到',
@@ -5825,19 +6476,21 @@ function wbaiRun(action, account) {
     : call('workbuddy_ai_run', action);
   return request
     .then((r) => {
+      if (epoch !== PAGE_EPOCH['workbuddy-ai'] || pageMinimized('workbuddy-ai')) return;
       if (r && r.ok === false) {
         setWbaiBusy(false);
         appendWbaiLog('未能启动：' + (r.error || '未知错误'), 'err');
       }
     })
     .catch((e) => {
+      if (epoch !== PAGE_EPOCH['workbuddy-ai'] || pageMinimized('workbuddy-ai')) return;
       setWbaiBusy(false);
       appendWbaiLog(label + '调用失败：' + e, 'err');
     });
 }
 
 function wbaiRefreshAccounts() {
-  if (WBAI_BUSY) return;
+  if (pageMinimized('workbuddy-ai') || WBAI_BUSY) return;
   const data = WBAI_DATA || {};
   const accounts = data.accounts || [];
   const local = data.local || {};
@@ -5849,19 +6502,25 @@ function wbaiRefreshAccounts() {
 }
 
 function wbaiImport() {
-  if (WBAI_BUSY) return;
+  if (pageMinimized('workbuddy-ai') || WBAI_BUSY) return;
+  const epoch = PAGE_EPOCH['workbuddy-ai'];
   setWbaiBusy(true, '正在导入账号');
   appendWbaiLog('正在读取本机 WorkBuddy AI 版登录态…', 'cmd');
   return call('workbuddy_ai_import')
     .then((r) => {
+      if (epoch !== PAGE_EPOCH['workbuddy-ai'] || pageMinimized('workbuddy-ai')) return;
       if (r && r.ok) {
         appendWbaiLog('导入账号：' + (r.report || '完成'), 'ok');
       } else {
         appendWbaiLog('导入账号失败：' + ((r && (r.error || r.report)) || '未知错误'), 'err');
       }
     })
-    .catch((e) => appendWbaiLog('导入账号调用失败：' + e, 'err'))
+    .catch((e) => {
+      if (epoch !== PAGE_EPOCH['workbuddy-ai'] || pageMinimized('workbuddy-ai')) return;
+      appendWbaiLog('导入账号调用失败：' + e, 'err');
+    })
     .finally(() => {
+      if (epoch !== PAGE_EPOCH['workbuddy-ai']) return;
       setWbaiBusy(false);
       refreshWbai(true);
     });
@@ -5874,7 +6533,8 @@ function resetWbaiAccountPending() {
 }
 
 function wbaiAccountAction(action, name) {
-  if (WBAI_BUSY || !name) return;
+  if (pageMinimized('workbuddy-ai') || WBAI_BUSY || !name) return;
+  const epoch = PAGE_EPOCH['workbuddy-ai'];
   const account = wbaiAccountByName(name);
   if (!account) return;
   const displayName = wbaiDisplayName(name, account.uid);
@@ -5884,6 +6544,7 @@ function wbaiAccountAction(action, name) {
     setWbaiBusy(true, '正在切换主号');
     call('workbuddy_ai_account_action', action, name)
       .then((r) => {
+        if (epoch !== PAGE_EPOCH['workbuddy-ai'] || pageMinimized('workbuddy-ai')) return;
         if (r && r.ok) {
           appendWbaiLog('切换主号「' + displayName + '」：'
             + (r.report || '操作完成'), 'ok');
@@ -5892,8 +6553,12 @@ function wbaiAccountAction(action, name) {
             + ((r && (r.error || r.report)) || '未知错误'), 'err');
         }
       })
-      .catch((e) => appendWbaiLog('账号操作调用失败：' + e, 'err'))
+      .catch((e) => {
+        if (epoch !== PAGE_EPOCH['workbuddy-ai'] || pageMinimized('workbuddy-ai')) return;
+        appendWbaiLog('账号操作调用失败：' + e, 'err');
+      })
       .finally(() => {
+        if (epoch !== PAGE_EPOCH['workbuddy-ai']) return;
         setWbaiBusy(false);
         refreshWbai(true);
       });
@@ -5909,7 +6574,9 @@ function wbaiAccountAction(action, name) {
       if (WBAI_DATA) renderWbaiAccounts(WBAI_DATA);
       appendWbaiLog('待确认：再次点击「确认签到」会真实领取 AI 版账号「'
         + displayName + '」的今日签到积分', 'warn');
-      setTimeout(resetWbaiAccountPending, 8000);
+      setTimeout(() => {
+        if (epoch === PAGE_EPOCH['workbuddy-ai']) resetWbaiAccountPending();
+      }, 8000);
       return;
     }
     resetWbaiAccountPending();
@@ -5924,6 +6591,7 @@ function wbaiAccountAction(action, name) {
 }
 
 function onWbaiDone(data) {
+  if (pageMinimized('workbuddy-ai')) return;
   const action = data && data.action ? data.action : '';
   const payload = data && data.payload ? data.payload : null;
   recordWbaiOutcome(action, payload, data && data.exit, data && data.error);
@@ -5957,12 +6625,14 @@ function onWbaiDone(data) {
 }
 
 function renderWbaiService(s) {
+  if (pageMinimized('workbuddy-ai')) return;
   WBAI_SERVICE = s || {};
   const supported = WBAI_SERVICE.supported !== false;
   const ok = WBAI_SERVICE.ok !== false;
   const tasks = WBAI_SERVICE.tasks || [];
 
   const pill = $('wbaiSvcState');
+  if (!pill) return;
   let pillText = '未检测';
   let pillKind = '';
   if (!supported) {
@@ -5987,33 +6657,39 @@ function renderWbaiService(s) {
   pill.className = 'svc-pill ' + pillKind;
 
   const summary = $('wbaiSvcSummary');
-  if (!supported) {
-    summary.textContent = 'WorkBuddy AI 版计划任务使用 Windows 任务计划程序，当前平台不支持。';
-  } else if (!ok) {
-    summary.textContent = '状态读取失败：' + (WBAI_SERVICE.error || '未知错误');
-  } else if (!WBAI_SERVICE.installed) {
-    summary.textContent = '尚未安装 WorkBuddyAIAutoSignin / WorkBuddyAIGrowthPoll。'
-      + '点击「安装 / 修复」创建 AI 版独立任务；不会改动国内版 / Qoder / Trae 的任务。';
-  } else if (WBAI_SERVICE.enabled) {
-    summary.textContent = 'WorkBuddy AI 版计划任务已启用'
-      + (WBAI_SERVICE.next_run ? '，下次运行 ' + WBAI_SERVICE.next_run : '')
-      + '。';
-  } else {
-    summary.textContent = 'WorkBuddy AI 版计划任务已安装但未全部启用；点击「启用」恢复自动签到。';
+  if (summary) {
+    if (!supported) {
+      summary.textContent = 'WorkBuddy AI 版计划任务使用 Windows 任务计划程序，当前平台不支持。';
+    } else if (!ok) {
+      summary.textContent = '状态读取失败：' + (WBAI_SERVICE.error || '未知错误');
+    } else if (!WBAI_SERVICE.installed) {
+      summary.textContent = '尚未安装 WorkBuddyAIAutoSignin / WorkBuddyAIGrowthPoll。'
+        + '点击「安装 / 修复」创建 AI 版独立任务；不会改动国内版 / Qoder / Trae 的任务。';
+    } else if (WBAI_SERVICE.enabled) {
+      summary.textContent = 'WorkBuddy AI 版计划任务已启用'
+        + (WBAI_SERVICE.next_run ? '，下次运行 ' + WBAI_SERVICE.next_run : '')
+        + '。';
+    } else {
+      summary.textContent = 'WorkBuddy AI 版计划任务已安装但未全部启用；点击「启用」恢复自动签到。';
+    }
   }
 
   const box = $('wbaiSvcTasks');
-  box.innerHTML = '';
-  tasks.forEach((t) => box.appendChild(makeServiceNode(t)));
+  if (box) {
+    box.innerHTML = '';
+    tasks.forEach((t) => box.appendChild(makeServiceNode(t)));
+  }
 
   const log = $('wbaiSvcLog');
-  if (WBAI_SERVICE.log && WBAI_SERVICE.log.line) {
-    log.textContent = '最近日志 ' + (WBAI_SERVICE.log.at || '') + ' · '
-      + WBAI_SERVICE.log.line;
-    log.title = (WBAI_SERVICE.log.path || '') + '\n' + WBAI_SERVICE.log.line;
-  } else {
-    log.textContent = '';
-    log.title = '';
+  if (log) {
+    if (WBAI_SERVICE.log && WBAI_SERVICE.log.line) {
+      log.textContent = '最近日志 ' + (WBAI_SERVICE.log.at || '') + ' · '
+        + WBAI_SERVICE.log.line;
+      log.title = (WBAI_SERVICE.log.path || '') + '\n' + WBAI_SERVICE.log.line;
+    } else {
+      log.textContent = '';
+      log.title = '';
+    }
   }
 
   syncServiceAlert('wbaiSvcAlert', (supported && !ok) ? WBAI_SERVICE : null,
@@ -6047,26 +6723,34 @@ function renderWbaiService(s) {
   const anyEnabled = tasks.some((t) => t.installed && t.enabled);
   const canUse = supported && ok && !WBAI_SVC_BUSY;
 
-  $('btnWbaiSvcInstall').disabled = !canUse;
-  $('btnWbaiSvcEnable').disabled = !canUse || !installed || !!WBAI_SERVICE.enabled;
-  $('btnWbaiSvcDisable').disabled = !canUse || !installed || !anyEnabled;
-  $('btnWbaiSvcRun').disabled = !canUse || !installed || !anyEnabled;
-  $('btnWbaiSvcStop').disabled = !canUse || !WBAI_SERVICE.running;
-  $('btnWbaiSvcUninstall').disabled = !canUse || !installed;
-  $('btnWbaiSvcRefresh').disabled = WBAI_SVC_BUSY;
+  const setBtn = (id, disabled) => {
+    const b = $(id);
+    if (b) b.disabled = disabled;
+  };
+  setBtn('btnWbaiSvcInstall', !canUse);
+  setBtn('btnWbaiSvcEnable', !canUse || !installed || !!WBAI_SERVICE.enabled);
+  setBtn('btnWbaiSvcDisable', !canUse || !installed || !anyEnabled);
+  setBtn('btnWbaiSvcRun', !canUse || !installed || !anyEnabled);
+  setBtn('btnWbaiSvcStop', !canUse || !WBAI_SERVICE.running);
+  setBtn('btnWbaiSvcUninstall', !canUse || !installed);
+  setBtn('btnWbaiSvcRefresh', WBAI_SVC_BUSY);
 }
 
 function setWbaiServiceBusy(on) {
+  if (pageMinimized('workbuddy-ai')) return;
   WBAI_SVC_BUSY = on;
   const pill = $('wbaiSvcState');
-  if (on) {
+  if (pill && on) {
     pill.textContent = '处理中…';
     pill.className = 'svc-pill busy';
   }
   Object.keys(WBAI_SVC_BUTTONS).forEach((key) => {
-    if (on) $(WBAI_SVC_BUTTONS[key]).disabled = true;
+    if (!on) return;
+    const b = $(WBAI_SVC_BUTTONS[key]);
+    if (b) b.disabled = true;
   });
-  $('btnWbaiSvcRefresh').disabled = on;
+  const refresh = $('btnWbaiSvcRefresh');
+  if (refresh) refresh.disabled = on;
   if (!on) renderWbaiService(WBAI_SERVICE || {});
 }
 
@@ -6084,18 +6768,23 @@ function resetWbaiSvcPending() {
 }
 
 function wbaiServiceAction(action) {
-  if (WBAI_SVC_BUSY) return;
+  if (WBAI_SVC_BUSY || pageMinimized('workbuddy-ai')) return;
   const btn = $(WBAI_SVC_BUTTONS[action]);
+  if (!btn) return;
+  const epoch = PAGE_EPOCH['workbuddy-ai'];
   const label = WBAI_SVC_ACTION_LABEL[action] || action;
 
   if (WBAI_SVC_CONFIRM[action] && WBAI_SVC_PENDING !== action) {
     resetWbaiSvcPending();
     WBAI_SVC_PENDING = action;
+    if (!btn.dataset) btn.dataset = {};
     btn.dataset.label = btn.textContent;
     btn.classList.add('confirm');
     btn.textContent = '确认' + label + '？';
     appendWbaiLog('待确认：' + label + ' WorkBuddy AI 版计划任务（再次点击按钮执行）', 'warn');
-    setTimeout(() => { if (WBAI_SVC_PENDING) resetWbaiSvcPending(); }, 8000);
+    setTimeout(() => {
+      if (epoch === PAGE_EPOCH['workbuddy-ai'] && WBAI_SVC_PENDING) resetWbaiSvcPending();
+    }, 8000);
     return;
   }
 
@@ -6104,6 +6793,7 @@ function wbaiServiceAction(action) {
   appendWbaiLog('WorkBuddy AI 版计划任务：' + label + '…', 'cmd');
   call('workbuddy_ai_service_action', action)
     .then((r) => {
+      if (epoch !== PAGE_EPOCH['workbuddy-ai'] || pageMinimized('workbuddy-ai')) return;
       if (r && r.ok) {
         setServiceAlert('wbaiSvcAlert', null);
         appendWbaiLog('WorkBuddy AI 版计划任务：'
@@ -6117,25 +6807,31 @@ function wbaiServiceAction(action) {
       else return refreshWbaiService(true);
     })
     .catch((e) => {
+      if (epoch !== PAGE_EPOCH['workbuddy-ai'] || pageMinimized('workbuddy-ai')) return;
       setServiceAlert('wbaiSvcAlert', { ok: false, error: '调用后台失败：' + e,
         code: 'ipc-failed' });
       appendWbaiLog('WorkBuddy AI 版计划任务调用失败：' + e, 'err');
     })
     .finally(() => {
+      if (epoch !== PAGE_EPOCH['workbuddy-ai']) return;
       WBAI_SVC_BUSY = false;
       refreshWbaiService(true).finally(() => setWbaiServiceBusy(false));
     });
 }
 
 function refreshWbaiService(silent) {
-  if (WBAI_SVC_BUSY || WBAI_SVC_REFRESHING) return Promise.resolve();
+  if (pageMinimized('workbuddy-ai') || WBAI_SVC_BUSY || WBAI_SVC_REFRESHING) {
+    return Promise.resolve();
+  }
   WBAI_SVC_REFRESHING = true;
+  const epoch = PAGE_EPOCH['workbuddy-ai'];
   const seq = ++WBAI_SVC_SEQ;
   const btn = $('btnWbaiSvcRefresh');
   if (btn) btn.disabled = true;
   return call('workbuddy_ai_service_status')
     .then((s) => {
-      if (seq !== WBAI_SVC_SEQ) return;
+      if (epoch !== PAGE_EPOCH['workbuddy-ai'] || seq !== WBAI_SVC_SEQ) return;
+      if (pageMinimized('workbuddy-ai')) return;
       renderWbaiService(s);
       if (!silent && s && s.ok === false) {
         appendWbaiLog('读取 WorkBuddy AI 版计划任务失败：'
@@ -6143,11 +6839,13 @@ function refreshWbaiService(silent) {
       }
     })
     .catch((e) => {
-      if (seq !== WBAI_SVC_SEQ) return;
+      if (epoch !== PAGE_EPOCH['workbuddy-ai'] || seq !== WBAI_SVC_SEQ) return;
+      if (pageMinimized('workbuddy-ai')) return;
       renderWbaiService({ supported: true, ok: false, error: String(e), tasks: [] });
       appendWbaiLog('读取 WorkBuddy AI 版计划任务异常：' + e, 'err');
     })
     .finally(() => {
+      if (epoch !== PAGE_EPOCH['workbuddy-ai']) return;
       WBAI_SVC_REFRESHING = false;
       if (seq === WBAI_SVC_SEQ) {
         const refresh = $('btnWbaiSvcRefresh');
@@ -6157,9 +6855,14 @@ function refreshWbaiService(silent) {
 }
 
 function scheduleWbaiServicePoll() {
-  if (WBAI_SVC_TIMER) clearTimeout(WBAI_SVC_TIMER);
+  if (WBAI_SVC_TIMER) clearPageTimer(WBAI_SVC_TIMER);
+  WBAI_SVC_TIMER = null;
+  if (pageMinimized('workbuddy-ai')) return;
+  const epoch = PAGE_EPOCH['workbuddy-ai'];
   const delay = (WBAI_SERVICE && WBAI_SERVICE.running) ? 20000 : 180000;
   WBAI_SVC_TIMER = setTimeout(() => {
+    WBAI_SVC_TIMER = null;
+    if (epoch !== PAGE_EPOCH['workbuddy-ai'] || pageMinimized('workbuddy-ai')) return;
     if (document.hidden || CURRENT_PAGE !== 'workbuddy-ai') {
       scheduleWbaiServicePoll();
       return;
@@ -6201,7 +6904,7 @@ let LAZY_OBSERVER = null;
 let LAZY_RESIZE_BOUND = false;
 
 function lazyKick() {
-  if (!LAZY_SECTIONS.length) return;
+  if (!LAZY_SECTIONS.length || pageMinimized('workbuddy')) return;
   // 预取边距：滚动到附近就提前加载，避免用户看到空面板
   const margin = 240;
   const viewport = window.innerHeight || 800;
@@ -6229,6 +6932,7 @@ function lazyKick() {
 }
 
 function whenVisible(key, el, run) {
+  if (pageMinimized('workbuddy')) return null;
   const section = { key, el, run, done: false };
   LAZY_SECTIONS.push(section);
 
@@ -6253,6 +6957,52 @@ function whenVisible(key, el, run) {
   return section;
 }
 
+/** 最小化 WorkBuddy 页面时断开懒加载观察器并清空挂起区块。 */
+function resetWorkbuddyLazy() {
+  LAZY_SECTIONS.forEach((section) => {
+    if (LAZY_OBSERVER && section && section.el
+        && typeof LAZY_OBSERVER.unobserve === 'function') {
+      try { LAZY_OBSERVER.unobserve(section.el); } catch (e) { /* 忽略 */ }
+    }
+  });
+  LAZY_SECTIONS.length = 0;
+  if (LAZY_OBSERVER) {
+    if (typeof LAZY_OBSERVER.disconnect === 'function') {
+      try { LAZY_OBSERVER.disconnect(); } catch (e) { /* 忽略 */ }
+    }
+    LAZY_OBSERVER = null;
+  }
+}
+
+/** 恢复 WorkBuddy 页面时重新登记三个按可见性触发的区块。 */
+function setupWorkbuddyLazy(info) {
+  if (pageMinimized('workbuddy')) return;
+  if (LAZY_SECTIONS.length) return;
+  const meta = info && typeof info === 'object' ? info : {};
+  whenVisible('cards', $('cards'), () => {
+    if (pageMinimized('workbuddy') || !meta.signin_exists) return;
+    CHECKIN_STARTED = true;
+    runSeries(['status', 'doctor'], () => {
+      if (pageMinimized('workbuddy')) return;
+      CHECKIN_DONE = true;
+      maybeLoadGrowth();
+    });
+  });
+  const pick = typeof document.querySelector === 'function'
+    ? (selector) => document.querySelector(selector) : () => null;
+  // 这两个区块只有 class 没有 id（$ 只查 id），必须用 querySelector。
+  whenVisible('growth', pick('.pane-tasks'), () => {
+    if (pageMinimized('workbuddy') || !meta.signin_exists) return;
+    GROWTH_WANTED = true;
+    maybeLoadGrowth();
+  });
+  whenVisible('service', pick('.pane-service'), () => {
+    if (pageMinimized('workbuddy')) return;
+    refreshService(true);
+    scheduleServicePoll();
+  });
+}
+
 /* ---------- Qoder / Trae 启动预取 ---------- */
 
 /* WorkBuddy 首屏优先：Qoder / Trae 的账号检测与监控数据放到浏览器空闲时
@@ -6264,19 +7014,23 @@ function scheduleIntegrationPrefetch(info) {
   PAGE_PREFETCH_STARTED = true;
 
   const jobs = [];
-  if (info && info.qoder_exists) jobs.push({ key: 'Qoder', run: ensureQoder });
-  if (info && info.trae_exists) jobs.push({ key: 'Trae', run: ensureTrae });
-  if (info && info.signin_exists) jobs.push({ key: 'WorkBuddy AI 版', run: ensureWbai });
+  if (info && info.qoder_exists) jobs.push({ key: 'Qoder', page: 'qoder', run: ensureQoder });
+  if (info && info.trae_exists) jobs.push({ key: 'Trae', page: 'trae', run: ensureTrae });
+  if (info && info.signin_exists) {
+    jobs.push({ key: 'WorkBuddy AI 版', page: 'workbuddy-ai', run: ensureWbai });
+  }
   if (!jobs.length) return;
 
   let index = 0;
   const runNext = () => {
     if (index >= jobs.length) return;
     const job = jobs[index++];
-    try {
-      job.run();
-    } catch (e) {
-      appendLog('自动加载 ' + job.key + ' 监控失败：' + e, 'err');
+    if (!pageMinimized(job.page)) {
+      try {
+        job.run();
+      } catch (e) {
+        appendLog('自动加载 ' + job.key + ' 监控失败：' + e, 'err');
+      }
     }
     if (index < jobs.length) setTimeout(runNext, 1000);
   };
@@ -6295,6 +7049,7 @@ function scheduleIntegrationPrefetch(info) {
 
 async function boot(api) {
   const info = await api.bootstrap();
+  BOOT_INFO = info || {};
 
   // 主题：首屏已由 index.html 的内联脚本上色；这里用创建窗口前探测到的
   // 系统主题校准「跟随系统」模式，并同步三态菜单与按钮状态。
@@ -6305,6 +7060,8 @@ async function boot(api) {
   // 先记住本机有没有装三个桌面端，后面每个模块的状态点都要用；
   // 这样「未安装」不会因为本地残留凭据被画成「已连接」。
   applyDesktopInfo(info.desktop);
+  // 侧边栏头像换成各平台桌面端主程序图标；缺失时保留字母徽章。
+  applyDesktopIcons(info.desktop_icons);
 
   $('env').textContent = 'Python ' + info.python + ' · ' + info.platform;
   $('env').title = info.executable;
@@ -6359,27 +7116,10 @@ async function boot(api) {
   //   指标卡     -> status + doctor（同一次数据源，含签到详情与本月日历）
   //   成长中心   -> growth
   //   脚本服务   -> 计划任务状态（每次都要起 PowerShell，最贵的一项）
-  whenVisible('cards', $('cards'), () => {
-    if (!info.signin_exists) return;
-    CHECKIN_STARTED = true;
-    runSeries(['status', 'doctor'], () => {
-      CHECKIN_DONE = true;
-      maybeLoadGrowth();
-    });
-  });
+  setupWorkbuddyLazy(info);
   // 跨日 / 休眠唤醒后补查今日状态：首屏那一次查完之后没有别的刷新点了，
   // 不加这一层的话窗口开着一夜，第二天的界面仍是昨天的「已签到」。
   startWbRecheckWatch();
-  // 这两个区块只有 class 没有 id（$ 只查 id），必须用 querySelector。
-  whenVisible('growth', document.querySelector('.pane-tasks'), () => {
-    if (!info.signin_exists) return;
-    GROWTH_WANTED = true;
-    maybeLoadGrowth();
-  });
-  whenVisible('service', document.querySelector('.pane-service'), () => {
-    refreshService(true);
-    scheduleServicePoll();
-  });
 
   // 计划任务失败提示：启动即读一次（后端随 bootstrap 一起下发），
   // 之后 20 秒刷新一次。读的是本地 JSON，比每次起 PowerShell 便宜得多。
@@ -6427,127 +7167,192 @@ async function boot(api) {
   }
 }
 
-document.addEventListener('DOMContentLoaded', function () {
-  // 首屏内联脚本已经上色，这里只同步菜单选中项
-  applyThemeMode(state.themeMode);
-  paintStaticDots();
+function bindPageClick(id, handler) {
+  const el = $(id);
+  if (el) bindOnce(el, 'click', handler);
+}
 
-  $('btnCopy').addEventListener('click', copyLog);
-  $('themeToggle').addEventListener('click', toggleThemeMenu);
-  $('themeMenu').addEventListener('click', (e) => {
-    const option = e.target.closest('[data-theme-mode]');
-    if (option) chooseThemeMode(option.dataset.themeMode);
+function bindPageServiceButtons(map, handler) {
+  Object.keys(map).forEach((action) => {
+    const btn = $(map[action]);
+    if (btn) bindOnce(btn, 'click', () => handler(action));
   });
+}
+
+function bindWorkbuddyPage() {
+  bindPageClick('btnCopy', copyLog);
+  bindPageClick('btnGrowthRefresh', () => loadGrowth(false));
+  bindPageClick('btnStatusRefresh', refreshStatus);
+  bindPageClick('btnCalRefresh', refreshStatus);
+  bindPageClick('btnWbImport', (e) => importWorkbuddyAccount(e && e.currentTarget));
+  bindPageClick('btnWbAccountRefresh', refreshWorkbuddyAccount);
+  bindPageClick('btnSvcRefresh', () => refreshService(false));
+  bindPageServiceButtons(SVC_BUTTONS, serviceAction);
+  const taskTabs = $('taskTabs');
+  if (taskTabs) {
+    bindOnce(taskTabs, 'click', (e) => {
+      if (pageMinimized('workbuddy')) return;
+      const btn = e && e.target && typeof e.target.closest === 'function'
+        ? e.target.closest('.tab') : null;
+      if (!btn || !btn.dataset) return;
+      TASK_TAB = btn.dataset.tab;
+      if (typeof taskTabs.querySelectorAll === 'function') {
+        taskTabs.querySelectorAll('.tab').forEach((t) => {
+          if (t && t.classList) t.classList.toggle('active', t === btn);
+        });
+      }
+      renderTasks();
+    });
+  }
+}
+
+function bindQoderPage() {
+  bindPageClick('btnQoderRefresh', () => refreshQoder(false));
+  bindPageClick('btnQoderImport', (e) => importQoderAccount(e && e.currentTarget));
+  bindPageClick('btnQoderAccountRefresh', () => refreshQoder(false));
+  bindPageClick('btnQoderClaim', qoderClaim);
+  bindPageClick('btnQoderLogClear', () => {
+    const box = $('qoderLog');
+    if (box) box.innerHTML = '';
+    const at = $('qoderLogAt');
+    if (at) at.textContent = '显示已清空';
+  });
+  bindPageClick('btnQSvcRefresh', () => refreshQoderService(false));
+  bindPageServiceButtons(QODER_SVC_BUTTONS, qoderServiceAction);
+}
+
+function bindTraePage() {
+  bindPageClick('btnTraeRefresh', () => refreshTrae(false));
+  bindPageClick('btnTraeCheckin', traeCheckin);
+  bindPageClick('btnTraeImport', traeImport);
+  bindPageClick('btnTraeAdd', () => openTraeAccountDialog(null));
+  bindPageClick('btnTraeSettings', openTraeSettings);
+  bindPageClick('btnTraeAccountsRefresh', traeRefreshAccounts);
+  bindPageClick('btnTraeUsage', traeSyncUsage);
+  bindPageClick('btnTraeLogClear', () => {
+    const box = $('traeLog');
+    if (box) box.innerHTML = '';
+    const at = $('traeLogAt');
+    if (at) at.textContent = '显示已清空';
+  });
+  const days = $('traeUsageDays');
+  if (days) {
+    bindOnce(days, 'change', () => { TRAE_USAGE_DAYS_SET = true; });
+  }
+  const accounts = $('traeAccounts');
+  if (accounts) {
+    bindOnce(accounts, 'click', (e) => {
+      if (pageMinimized('trae')) return;
+      const btn = e && e.target && typeof e.target.closest === 'function'
+        ? e.target.closest('[data-trae-action]') : null;
+      if (!btn || btn.disabled || !btn.dataset) return;
+      traeAccountAction(btn.dataset.traeAction, btn.dataset.traeId);
+    });
+  }
+  bindPageClick('btnTSvcRefresh', () => refreshTraeService(false));
+  bindPageServiceButtons(TRAE_SVC_BUTTONS, traeServiceAction);
+}
+
+function bindWbaiPage() {
+  bindPageClick('btnWbaiRefresh', () => refreshWbai(false));
+  bindPageClick('btnWbaiClaim', () => wbaiAction('claim'));
+  bindPageClick('btnWbaiGrowth', () => wbaiAction('growth'));
+  bindPageClick('btnWbaiImport', wbaiImport);
+  bindPageClick('btnWbaiAccountsRefresh', wbaiRefreshAccounts);
+  bindPageClick('btnWbaiLogClear', () => {
+    const box = $('wbaiLog');
+    if (box) box.innerHTML = '';
+    const at = $('wbaiLogAt');
+    if (at) at.textContent = '显示已清空';
+  });
+  const select = $('wbaiCalAccount');
+  if (select) {
+    bindOnce(select, 'change', (e) => {
+      if (pageMinimized('workbuddy-ai')) return;
+      WBAI_FILTER = (e && e.target && e.target.value) || '__all__';
+      if (WBAI_DATA) {
+        renderWbaiCalendar(WBAI_DATA);
+        renderWbaiHistory(WBAI_DATA);
+      }
+    });
+  }
+  const accounts = $('wbaiAccounts');
+  if (accounts) {
+    bindOnce(accounts, 'click', (e) => {
+      if (pageMinimized('workbuddy-ai')) return;
+      const btn = e && e.target && typeof e.target.closest === 'function'
+        ? e.target.closest('[data-wbai-action]') : null;
+      if (!btn || btn.disabled || !btn.dataset) return;
+      wbaiAccountAction(btn.dataset.wbaiAction, btn.dataset.wbaiName);
+    });
+  }
+  bindPageClick('btnWbaiSvcRefresh', () => refreshWbaiService(false));
+  bindPageServiceButtons(WBAI_SVC_BUTTONS, wbaiServiceAction);
+}
+
+function bindSideTabs() {
+  sideTabs().forEach((tab) => {
+    if (!tab || !tab.dataset) return;
+    bindOnce(tab, 'click', () => {
+      const page = tab.dataset.page;
+      if (pageMinimized(page)) return;
+      setPage(page);
+    });
+    bindOnce(tab, 'contextmenu', (event) => {
+      if (event && typeof event.preventDefault === 'function') event.preventDefault();
+      const page = tab.dataset.page;
+      if (PAGE_META[page]) minimizePage(page);
+    });
+  });
+}
+
+function bindGlobalControls() {
+  const themeToggle = $('themeToggle');
+  if (themeToggle) bindOnce(themeToggle, 'click', toggleThemeMenu);
+  const themeMenu = $('themeMenu');
+  if (themeMenu) {
+    bindOnce(themeMenu, 'click', (e) => {
+      const option = e && e.target && typeof e.target.closest === 'function'
+        ? e.target.closest('[data-theme-mode]') : null;
+      if (option) chooseThemeMode(option.dataset.themeMode);
+    });
+  }
   document.addEventListener('click', (e) => {
-    if (!e.target.closest('#themePicker')) setThemeMenu(false);
+    if (e && e.target && typeof e.target.closest === 'function'
+        && !e.target.closest('#themePicker')) {
+      setThemeMenu(false);
+    }
   });
   document.addEventListener('keydown', (e) => {
     const menu = $('themeMenu');
     if (e.key !== 'Escape' || !menu || menu.hidden) return;
     setThemeMenu(false);
-    $('themeToggle').focus();
-  });
-  $('btnGrowthRefresh').addEventListener('click', () => loadGrowth(false));
-  $('btnStatusRefresh').addEventListener('click', refreshStatus);
-  $('btnCalRefresh').addEventListener('click', refreshStatus);
-  $('btnWbImport').addEventListener('click', (e) => importWorkbuddyAccount(e.currentTarget));
-  $('btnWbAccountRefresh').addEventListener('click', refreshWorkbuddyAccount);
-
-  $('btnSvcRefresh').addEventListener('click', () => refreshService(false));
-  Object.keys(SVC_BUTTONS).forEach((action) => {
-    $(SVC_BUTTONS[action]).addEventListener('click', () => serviceAction(action));
+    const toggle = $('themeToggle');
+    if (toggle && typeof toggle.focus === 'function') toggle.focus();
   });
 
-  document.querySelectorAll('.side-tab').forEach((tab) => {
-    tab.addEventListener('click', () => setPage(tab.dataset.page));
-  });
-
-  $('btnQoderRefresh').addEventListener('click', () => refreshQoder(false));
-  $('btnQoderImport').addEventListener('click', (e) => importQoderAccount(e.currentTarget));
-  $('btnQoderAccountRefresh').addEventListener('click', () => refreshQoder(false));
-  $('btnQoderClaim').addEventListener('click', qoderClaim);
-  $('btnQoderLogClear').addEventListener('click', () => {
-    $('qoderLog').innerHTML = '';
-    $('qoderLogAt').textContent = '显示已清空';
-  });
-  $('btnQSvcRefresh').addEventListener('click', () => refreshQoderService(false));
-  Object.keys(QODER_SVC_BUTTONS).forEach((action) => {
-    $(QODER_SVC_BUTTONS[action]).addEventListener('click', () => qoderServiceAction(action));
-  });
-
-  $('btnTraeRefresh').addEventListener('click', () => refreshTrae(false));
-  $('btnTraeCheckin').addEventListener('click', traeCheckin);
-  $('btnTraeImport').addEventListener('click', traeImport);
-  $('btnTraeAdd').addEventListener('click', () => openTraeAccountDialog(null));
-  $('btnTraeSettings').addEventListener('click', openTraeSettings);
-  $('btnTraeAccountsRefresh').addEventListener('click', traeRefreshAccounts);
-  $('btnTraeUsage').addEventListener('click', traeSyncUsage);
-  $('btnTraeLogClear').addEventListener('click', () => {
-    $('traeLog').innerHTML = '';
-    $('traeLogAt').textContent = '显示已清空';
-  });
-  $('traeUsageDays').addEventListener('change', () => {
-    TRAE_USAGE_DAYS_SET = true;
-  });
-  $('traeAccounts').addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-trae-action]');
-    if (!btn || btn.disabled) return;
-    traeAccountAction(btn.dataset.traeAction, btn.dataset.traeId);
-  });
-  $('btnTSvcRefresh').addEventListener('click', () => refreshTraeService(false));
-  Object.keys(TRAE_SVC_BUTTONS).forEach((action) => {
-    $(TRAE_SVC_BUTTONS[action]).addEventListener('click', () => traeServiceAction(action));
-  });
-
-  $('btnWbaiRefresh').addEventListener('click', () => refreshWbai(false));
-  $('btnWbaiClaim').addEventListener('click', () => wbaiAction('claim'));
-  $('btnWbaiGrowth').addEventListener('click', () => wbaiAction('growth'));
-  $('btnWbaiImport').addEventListener('click', wbaiImport);
-  $('btnWbaiAccountsRefresh').addEventListener('click', wbaiRefreshAccounts);
-  $('btnWbaiLogClear').addEventListener('click', () => {
-    $('wbaiLog').innerHTML = '';
-    $('wbaiLogAt').textContent = '显示已清空';
-  });
-  $('wbaiCalAccount').addEventListener('change', (e) => {
-    WBAI_FILTER = e.target.value || '__all__';
-    if (WBAI_DATA) {
-      renderWbaiCalendar(WBAI_DATA);
-      renderWbaiHistory(WBAI_DATA);
-    }
-  });
-  $('wbaiAccounts').addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-wbai-action]');
-    if (!btn || btn.disabled) return;
-    wbaiAccountAction(btn.dataset.wbaiAction, btn.dataset.wbaiName);
-  });
-  $('btnWbaiSvcRefresh').addEventListener('click', () => refreshWbaiService(false));
-  Object.keys(WBAI_SVC_BUTTONS).forEach((action) => {
-    $(WBAI_SVC_BUTTONS[action]).addEventListener('click', () => wbaiServiceAction(action));
-  });
-
-  $('traeAccountForm').addEventListener('submit', submitTraeAccount);
-  $('btnTraeAccountClose').addEventListener('click', closeTraeAccountDialog);
-  $('btnTraeAccountCancel').addEventListener('click', closeTraeAccountDialog);
-  $('traeAccountDialog').addEventListener('click', (e) => {
-    if (e.target === $('traeAccountDialog')) closeTraeAccountDialog();
-  });
-  $('traeSettingsForm').addEventListener('submit', submitTraeSettings);
-  $('btnTraeSettingsClose').addEventListener('click', closeTraeSettings);
-  $('btnTraeSettingsCancel').addEventListener('click', closeTraeSettings);
-  $('btnTraeFeishuClear').addEventListener('click', clearTraeFeishu);
-  $('traeSettingsDialog').addEventListener('click', (e) => {
-    if (e.target === $('traeSettingsDialog')) closeTraeSettings();
-  });
-
-  $('taskTabs').addEventListener('click', (e) => {
-    const btn = e.target.closest('.tab');
-    if (!btn) return;
-    TASK_TAB = btn.dataset.tab;
-    $('taskTabs').querySelectorAll('.tab').forEach((t) => {
-      t.classList.toggle('active', t === btn);
+  // Trae 的两个模态框位于 <main> 之外，属于全局常驻元素。
+  const accountForm = $('traeAccountForm');
+  if (accountForm) bindOnce(accountForm, 'submit', submitTraeAccount);
+  bindPageClick('btnTraeAccountClose', closeTraeAccountDialog);
+  bindPageClick('btnTraeAccountCancel', closeTraeAccountDialog);
+  const accountDialog = $('traeAccountDialog');
+  if (accountDialog) {
+    bindOnce(accountDialog, 'click', (e) => {
+      if (e && e.target === accountDialog) closeTraeAccountDialog();
     });
-    renderTasks();
-  });
+  }
+  const settingsForm = $('traeSettingsForm');
+  if (settingsForm) bindOnce(settingsForm, 'submit', submitTraeSettings);
+  bindPageClick('btnTraeSettingsClose', closeTraeSettings);
+  bindPageClick('btnTraeSettingsCancel', closeTraeSettings);
+  bindPageClick('btnTraeFeishuClear', clearTraeFeishu);
+  const settingsDialog = $('traeSettingsDialog');
+  if (settingsDialog) {
+    bindOnce(settingsDialog, 'click', (e) => {
+      if (e && e.target === settingsDialog) closeTraeSettings();
+    });
+  }
 
   // 全局兜底：任何未捕获异常都写到界面上，并让后端落盘。
   // 打包后没有控制台，不落盘的话这些异常事后完全无从追溯。
@@ -6588,6 +7393,20 @@ document.addEventListener('DOMContentLoaded', function () {
   window.addEventListener('pywebviewready', ready);
   if (window.pywebview && window.pywebview.api) ready();
   else setTimeout(ready, 250);             // 兜底轮询一次
+}
+
+document.addEventListener('DOMContentLoaded', function () {
+  // 在 boot() 写入任何动态数据之前给四个根页面拍静态快照，
+  // 最小化清空 innerHTML 后可以据此恢复页面骨架。
+  snapshotPages();
+  // 首屏内联脚本已经上色，这里只同步菜单选中项
+  applyThemeMode(state.themeMode);
+  paintStaticDots();
+  bindGlobalControls();
+  bindSideTabs();
+  PAGE_ORDER.forEach((page) => {
+    if (PAGE_BUILT[page]) bindPageFor(page);
+  });
 });
 
 /** 调后端接口的薄封装：pywebview 的 api 返回 Promise。 */

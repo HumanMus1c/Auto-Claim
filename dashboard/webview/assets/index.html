@@ -97,7 +97,7 @@
   <aside class="sidebar" aria-label="监控页面切换">
     <div class="side-title"
          title="绿圈对勾 签到成功 · 灰圈横线 未登录 · 灰空心圈 未安装 · 红圈叉号 签到失败 · 蓝圈感叹号 异常">监控</div>
-    <button class="side-tab active" type="button" data-page="workbuddy">
+    <button class="side-tab active" type="button" data-page="workbuddy" title="WorkBuddy · 右键最小化到侧边栏底部">
       <span class="side-badge">W</span>
       <span class="side-text">
         <b>WorkBuddy</b>
@@ -107,7 +107,7 @@
         </span>
       </span>
     </button>
-    <button class="side-tab" type="button" data-page="workbuddy-ai" id="sideWorkbuddyAi">
+    <button class="side-tab" type="button" data-page="workbuddy-ai" id="sideWorkbuddyAi" title="WorkBuddy AI 版 · 右键最小化到侧边栏底部">
       <span class="side-badge ai">AI</span>
       <span class="side-text">
         <b>WorkBuddy AI 版</b>
@@ -117,7 +117,7 @@
         </span>
       </span>
     </button>
-    <button class="side-tab" type="button" data-page="qoder" id="sideQoder">
+    <button class="side-tab" type="button" data-page="qoder" id="sideQoder" title="Qoder CN · 右键最小化到侧边栏底部">
       <span class="side-badge q">Q</span>
       <span class="side-text">
         <b>Qoder CN</b>
@@ -127,7 +127,7 @@
         </span>
       </span>
     </button>
-    <button class="side-tab" type="button" data-page="trae" id="sideTrae">
+    <button class="side-tab" type="button" data-page="trae" id="sideTrae" title="Trae · 右键最小化到侧边栏底部">
       <span class="side-badge t">T</span>
       <span class="side-text">
         <b>Trae</b>
@@ -145,6 +145,8 @@
       <span><i class="side-dot err" data-state="err"></i>签到失败</span>
       <span><i class="side-dot exception" data-state="exception"></i>异常</span>
     </div>
+    <!-- 最小化到侧边栏底部的导航图标：尺寸与导航标题文字（12.5px）一致。 -->
+    <div class="side-dock" id="sideDock" aria-label="已最小化的导航"></div>
   </aside>
 
   <main class="page active" id="page-workbuddy">

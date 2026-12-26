@@ -18,9 +18,12 @@ Windows 不会替桌面程序自动反色：透明底的黑色线条图标放在
 
 from __future__ import annotations
 
+import base64
 import ctypes
 import os
+import struct
 import threading
+import zlib
 from ctypes import wintypes
 
 _IS_WINDOWS = os.name == "nt"
@@ -386,6 +389,339 @@ def load_icon(path, small=True):
         return handle or None
     except Exception:
         return None
+
+
+# ---------------------------------------------------------------- 可执行文件图标提取
+#
+# 侧边栏要展示各平台桌面端主程序的图标，但打包环境不能依赖 Pillow / pefile，
+# 也不适合为了取 28px 图标去读 200MB 的 exe 全文。这里只用标准库按需 seek：
+# 解析 DOS/PE 头与节表，遍历 `.rsrc` 里的 RT_GROUP_ICON(14) / RT_ICON(3)，
+# PNG 直出，32bpp DIB 用 zlib 编成 PNG。
+
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_RT_ICON = 3
+_RT_GROUP_ICON = 14
+_ICON_CACHE = {}
+_ICON_CACHE_LOCK = threading.Lock()
+
+
+def _read_exact(fh, offset, size, file_size):
+    if offset < 0 or size < 0 or offset + size > file_size:
+        raise ValueError("PE 数据越界")
+    fh.seek(offset)
+    data = fh.read(size)
+    if len(data) != size:
+        raise ValueError("PE 数据不完整")
+    return data
+
+
+def _rva_to_offset(rva, sections, file_size):
+    for vaddr, span, rawptr, rawsize in sections:
+        delta = rva - vaddr
+        if delta < 0 or delta >= span:
+            continue
+        if rawsize and delta >= rawsize:
+            continue
+        offset = rawptr + delta
+        if 0 <= offset < file_size:
+            return offset
+    return None
+
+
+def _pe_layout(fh, file_size):
+    if file_size < 64:
+        return None
+    dos = _read_exact(fh, 0, 64, file_size)
+    if dos[:2] != b"MZ":
+        return None
+    pe_off = struct.unpack_from("<I", dos, 0x3C)[0]
+    if pe_off <= 0 or pe_off + 24 > file_size:
+        return None
+    head = _read_exact(fh, pe_off, 24, file_size)
+    if head[:4] != b"PE\x00\x00":
+        return None
+    num_sections = struct.unpack_from("<H", head, 6)[0]
+    opt_size = struct.unpack_from("<H", head, 20)[0]
+    if num_sections <= 0 or num_sections > 256 or opt_size < 2:
+        return None
+    opt = _read_exact(fh, pe_off + 24, opt_size, file_size)
+    magic = struct.unpack_from("<H", opt, 0)[0]
+    if magic == 0x10B:
+        dd_off, count_off = 96, 92
+    elif magic == 0x20B:
+        dd_off, count_off = 112, 108
+    else:
+        return None
+    if opt_size < max(count_off + 4, dd_off + 3 * 8):
+        return None
+    num_dirs = struct.unpack_from("<I", opt, count_off)[0]
+    if num_dirs < 3:
+        return None
+    res_rva, res_size = struct.unpack_from("<II", opt, dd_off + 2 * 8)
+    if not res_rva or not res_size:
+        return None
+    sec_off = pe_off + 24 + opt_size
+    raw = _read_exact(fh, sec_off, num_sections * 40, file_size)
+    sections = []
+    for index in range(num_sections):
+        _name, vsize, vaddr, rawsize, rawptr = struct.unpack_from(
+            "<8sIIII", raw, index * 40)
+        sections.append((vaddr, max(vsize, rawsize), rawptr, rawsize))
+    return sections, res_rva
+
+
+def _resource_entries(fh, base_rva, rel, sections, file_size):
+    offset = _rva_to_offset(base_rva + rel, sections, file_size)
+    if offset is None:
+        raise ValueError("资源目录越界")
+    header = _read_exact(fh, offset, 16, file_size)
+    named, ids = struct.unpack_from("<HH", header, 12)
+    total = named + ids
+    if total > 8192:
+        raise ValueError("资源目录过大")
+    raw = _read_exact(fh, offset + 16, total * 8, file_size)
+    entries = []
+    for index in range(total):
+        ident, target = struct.unpack_from("<II", raw, index * 8)
+        if ident & 0x80000000:
+            continue                    # 具名资源不是 exe 主图标的常见形态
+        entries.append((ident, bool(target & 0x80000000),
+                        target & 0x7FFFFFFF))
+    return entries
+
+
+def _load_icon_resources(fh, base_rva, sections, file_size):
+    result = {_RT_ICON: {}, _RT_GROUP_ICON: {}}
+    for type_id, is_dir, rel in _resource_entries(
+            fh, base_rva, 0, sections, file_size):
+        if not is_dir or type_id not in result:
+            continue
+        for name_id, is_subdir, rel_name in _resource_entries(
+                fh, base_rva, rel, sections, file_size):
+            if not is_subdir:
+                continue
+            langs = {}
+            for lang_id, is_leaf, rel_lang in _resource_entries(
+                    fh, base_rva, rel_name, sections, file_size):
+                if is_leaf:
+                    continue
+                entry_off = _rva_to_offset(
+                    base_rva + rel_lang, sections, file_size)
+                if entry_off is None:
+                    continue
+                entry = _read_exact(fh, entry_off, 16, file_size)
+                data_rva, size = struct.unpack_from("<II", entry, 0)
+                if data_rva and size:
+                    langs[lang_id] = (data_rva, size)
+            if langs:
+                result[type_id][name_id] = langs
+    return result
+
+
+def _read_resource_data(fh, entry, sections, file_size, limit):
+    data_rva, size = entry
+    if size <= 0 or size > limit:
+        return None
+    offset = _rva_to_offset(data_rva, sections, file_size)
+    if offset is None:
+        return None
+    return _read_exact(fh, offset, size, file_size)
+
+
+def _png_chunk(tag, payload):
+    crc = zlib.crc32(tag + payload) & 0xFFFFFFFF
+    return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", crc)
+
+
+def _encode_png(width, height, rows):
+    raw = b"".join(b"\x00" + bytes(row) for row in rows)
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    return (_PNG_SIGNATURE + _png_chunk(b"IHDR", ihdr)
+            + _png_chunk(b"IDAT", zlib.compress(raw, 9))
+            + _png_chunk(b"IEND", b""))
+
+
+def _dib_to_png(data):
+    """把图标资源里的 BITMAPINFOHEADER + BGRA/调色板像素转成 PNG。"""
+    if not data or len(data) < 40:
+        return None
+    header_size, width, raw_height = struct.unpack_from("<Iii", data, 0)
+    planes, bit_count = struct.unpack_from("<HH", data, 12)
+    compression = struct.unpack_from("<I", data, 16)[0]
+    if header_size < 40 or header_size > len(data) or width == 0:
+        return None
+    if raw_height == 0 or compression != 0:
+        return None
+    if bit_count not in (1, 4, 8, 24, 32):
+        return None
+    width = abs(width)
+    if raw_height < 0:
+        height = abs(raw_height)
+        top_down = True
+    else:
+        height = raw_height // 2       # 图标 DIB 高度包含 XOR + AND 两份
+        top_down = False
+    if width <= 0 or height <= 0 or width > 1024 or height > 1024:
+        return None
+
+    palette_count = 0
+    if bit_count <= 8:
+        used = struct.unpack_from("<I", data, 32)[0]
+        palette_count = used or (1 << bit_count)
+        if palette_count > 256:
+            return None
+    palette_offset = header_size
+    palette_size = palette_count * 4
+    row_stride = ((width * bit_count + 31) // 32) * 4
+    xor_size = row_stride * height
+    xor_offset = header_size + palette_size
+    if xor_offset + xor_size > len(data):
+        return None
+
+    mask_stride = ((width + 31) // 32) * 4
+    mask_offset = xor_offset + xor_size
+    has_mask = mask_offset + mask_stride * height <= len(data)
+    rows = [bytearray(width * 4) for _ in range(height)]
+    any_alpha = False
+    for y in range(height):
+        src_row = y if top_down else height - 1 - y
+        row_base = xor_offset + src_row * row_stride
+        out = rows[y]
+        for x in range(width):
+            if bit_count == 32:
+                pos = row_base + x * 4
+                b, g, r, a = data[pos:pos + 4]
+                if a:
+                    any_alpha = True
+            elif bit_count == 24:
+                pos = row_base + x * 3
+                b, g, r = data[pos:pos + 3]
+                a = 255
+            else:
+                if bit_count == 8:
+                    index = data[row_base + x]
+                elif bit_count == 4:
+                    byte = data[row_base + (x >> 1)]
+                    index = (byte >> (4 if (x & 1) == 0 else 0)) & 0x0F
+                else:
+                    byte = data[row_base + (x >> 3)]
+                    index = (byte >> (7 - (x & 7))) & 1
+                if index >= palette_count:
+                    return None
+                p = palette_offset + index * 4
+                b, g, r = data[p:p + 3]
+                a = 255
+            pos = x * 4
+            out[pos:pos + 4] = bytes((r, g, b, a))
+
+    if has_mask and (bit_count != 32 or not any_alpha):
+        for y in range(height):
+            src_row = y if top_down else height - 1 - y
+            mask_row = mask_offset + src_row * mask_stride
+            out = rows[y]
+            for x in range(width):
+                transparent = (data[mask_row + (x >> 3)]
+                               >> (7 - (x & 7))) & 1
+                out[x * 4 + 3] = 0 if transparent else 255
+    return _encode_png(width, height, rows)
+
+
+def _icon_blob_to_png(blob):
+    if blob.startswith(_PNG_SIGNATURE):
+        if len(blob) >= 24 and blob[12:16] == b"IHDR":
+            return blob
+        return None
+    return _dib_to_png(blob)
+
+
+def _extract_exe_icon_png(path, target):
+    file_size = os.path.getsize(path)
+    if file_size < 64:
+        return None
+    with open(path, "rb") as fh:
+        layout = _pe_layout(fh, file_size)
+        if not layout:
+            return None
+        sections, res_rva = layout
+        resources = _load_icon_resources(fh, res_rva, sections, file_size)
+        groups = resources[_RT_GROUP_ICON]
+        icons = resources[_RT_ICON]
+        if not groups or not icons:
+            return None
+        candidates = []
+        group_order = 0
+        for group_id in sorted(groups):
+            for lang_id in sorted(groups[group_id]):
+                raw = _read_resource_data(
+                    fh, groups[group_id][lang_id], sections, file_size, 65536)
+                if not raw or len(raw) < 6:
+                    continue
+                _reserved, rtype, count = struct.unpack_from("<HHH", raw, 0)
+                if rtype != 1 or count <= 0 or count > 256:
+                    continue
+                if len(raw) < 6 + count * 14:
+                    continue
+                for index in range(count):
+                    w, h, _colors, _res, _planes, bits, _nbytes, icon_id = \
+                        struct.unpack_from("<BBBBHHIH", raw, 6 + index * 14)
+                    icon_langs = icons.get(icon_id)
+                    if not icon_langs:
+                        continue
+                    data_info = icon_langs.get(lang_id)
+                    if data_info is None:
+                        data_info = next(iter(icon_langs.values()))
+                    size = max(w or 256, h or 256)
+                    rank = (0 if size >= target else 1, abs(size - target),
+                            -bits, group_order, index)
+                    candidates.append((rank, data_info))
+                group_order += 1
+        candidates.sort(key=lambda item: item[0])
+        seen = set()
+        for _rank, data_info in candidates:
+            if data_info in seen:
+                continue
+            seen.add(data_info)
+            blob = _read_resource_data(
+                fh, data_info, sections, file_size, 32 * 1024 * 1024)
+            if not blob:
+                continue
+            png = _icon_blob_to_png(blob)
+            if png:
+                return png
+    return None
+
+
+def exe_icon_png(path, target=64):
+    """提取 exe 主图标并转为 PNG 字节；文件无效/无图标时静默返回 None。"""
+    if not path:
+        return None
+    try:
+        full = os.path.abspath(path)
+        stat = os.stat(full)
+        target = int(target)
+        key = (full, stat.st_mtime_ns, stat.st_size, target)
+    except Exception:
+        return None
+    with _ICON_CACHE_LOCK:
+        if key in _ICON_CACHE:
+            return _ICON_CACHE[key]
+    try:
+        png = _extract_exe_icon_png(full, target)
+    except Exception:
+        png = None
+    with _ICON_CACHE_LOCK:
+        if len(_ICON_CACHE) >= 128:
+            _ICON_CACHE.pop(next(iter(_ICON_CACHE)))
+        _ICON_CACHE[key] = png
+    return png
+
+
+def exe_icon_data_url(path, target=64):
+    """提取 exe 图标并编码为可直接塞进 <img src> 的 PNG data URL。"""
+    png = exe_icon_png(path, target=target)
+    if not png:
+        return None
+    return "data:image/png;base64," + base64.b64encode(png).decode("ascii")
 
 
 def _destroy_icon(handle):

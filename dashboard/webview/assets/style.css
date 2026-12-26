@@ -270,6 +270,7 @@ body {
   transition: background .12s, border-color .12s;
 }
 
+.side-tab[hidden] { display: none; }
 .side-tab:hover { background: var(--surface-2); }
 
 .side-tab.active {
@@ -295,6 +296,21 @@ body {
   color: var(--accent-fg);
 }
 .side-badge.q { font-family: "Cascadia Mono", Consolas, monospace; }
+.side-badge.has-icon {
+  background: transparent;
+  padding: 0;
+}
+.side-tab.active .side-badge.has-icon {
+  background: transparent;
+  color: var(--text);
+}
+.side-badge img {
+  width: 28px;
+  height: 28px;
+  display: block;
+  object-fit: contain;
+  border-radius: 6px;
+}
 
 .side-text {
   display: flex;
@@ -380,6 +396,59 @@ body {
 .side-legend .side-dot {
   width: 16px;
   height: 16px;
+}
+
+/* 最小化后的导航图标：贴靠侧边栏底部（靠近窗口下边框），按原顺序排列。
+   视觉尺寸与导航标题文字一致（12.5px），用伪元素扩大点击热区。 */
+.side-dock {
+  margin-top: auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 8px 9px 2px;
+}
+.side-dock:empty { display: none; }
+.side-mini {
+  position: relative;
+  width: 12.5px;
+  height: 12.5px;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-dim);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 12.5px;
+  cursor: pointer;
+}
+.side-mini::after {
+  content: "";
+  position: absolute;
+  inset: -5px;
+}
+.side-mini img {
+  width: 12.5px;
+  height: 12.5px;
+  display: block;
+  object-fit: contain;
+  pointer-events: none;
+}
+.side-mini:hover,
+.side-mini:focus-visible {
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  outline: none;
+}
+.side-mini:focus-visible {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
 }
 
 /* ---------- 旧版左下角状态栏已由名称下方的最新事件取代 ---------- */

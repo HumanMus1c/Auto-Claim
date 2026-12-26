@@ -533,6 +533,19 @@ def _desktop_state(kind):
     return state
 
 
+def _desktop_icon(kind):
+    """返回桌面端主程序图标（PNG data URL）；未安装或提取失败返回 None。"""
+    try:
+        state = _desktop_state(kind)
+        path = state.get("path") if isinstance(state, dict) else None
+        if path and os.path.isfile(path):
+            import win_icon
+            return win_icon.exe_icon_data_url(path)
+    except Exception as exc:
+        _trace("桌面端图标提取失败(%s): %r" % (kind, exc))
+    return None
+
+
 def _signin_log_path():
     """signin.py 的默认日志位置；环境变量优先，规则与 emit() 一致。"""
     override = os.environ.get("WORKBUDDY_SIGNIN_LOG")
@@ -1620,6 +1633,7 @@ class Api:
         避免每次启动都是一片「—」。
         """
         _trace("bootstrap 被调用")
+        desktop_kinds = ("workbuddy", "workbuddy-ai", "qoder", "trae")
         return {
             "python": sys.version.split()[0],
             "executable": sys.executable,
@@ -1637,8 +1651,9 @@ class Api:
             "trae_searched": list(TRAE_SEARCHED),
             # 本机桌面端安装 / 运行状态：侧边栏状态点用它区分
             # 「未安装」「已安装未登录」「已连接」，而不是只看登录态
-            "desktop": {kind: _desktop_state(kind)
-                        for kind in ("workbuddy", "workbuddy-ai", "qoder", "trae")},
+            "desktop": {kind: _desktop_state(kind) for kind in desktop_kinds},
+            # 侧边栏导航头像改用对应平台主程序图标（PNG data URL）；不可用为 None
+            "desktop_icons": {kind: _desktop_icon(kind) for kind in desktop_kinds},
             "readonly": list(READONLY_ACTIONS),
             "actions": [
                 {"key": k, "label": v["label"], "write": v["write"],

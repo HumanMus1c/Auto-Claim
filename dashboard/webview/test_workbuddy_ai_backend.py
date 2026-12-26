@@ -1025,6 +1025,63 @@ class AppDesktopAndServiceTest(WorkBuddyAITestBase):
         self.assertEqual(data["desktop"]["workbuddy-ai"]["installed"], False)
         self.assertEqual(data["accent"], [10, 20, 30])
 
+    def test_desktop_icon_uses_detected_exe_path(self):
+        exe = os.path.join(self.root, "FakeWorkBuddy.exe")
+        with open(exe, "wb") as fh:
+            fh.write(b"MZ")
+        state = {"installed": True, "running": False,
+                 "path": os.path.abspath(exe), "source": "目录"}
+        with mock.patch.object(app, "_desktop_state", return_value=state), \
+             mock.patch("win_icon.exe_icon_data_url",
+                        return_value="data:image/png;base64,AAA") as extract:
+            self.assertEqual(app._desktop_icon("workbuddy"),
+                             "data:image/png;base64,AAA")
+        extract.assert_called_once_with(os.path.abspath(exe))
+
+    def test_desktop_icon_missing_or_failure_returns_none(self):
+        no_path = {"installed": False, "running": False,
+                   "path": None, "source": None}
+        with mock.patch.object(app, "_desktop_state", return_value=no_path):
+            self.assertIsNone(app._desktop_icon("qoder"))
+
+        missing = dict(no_path, path=os.path.join(self.root, "missing.exe"))
+        with mock.patch.object(app, "_desktop_state", return_value=missing):
+            self.assertIsNone(app._desktop_icon("trae"))
+
+        with mock.patch.object(app, "_desktop_state",
+                               side_effect=RuntimeError("boom")):
+            self.assertIsNone(app._desktop_icon("workbuddy-ai"))
+
+        with open(missing["path"], "wb") as fh:
+            fh.write(b"MZ")
+        with mock.patch.object(app, "_desktop_state", return_value=missing), \
+             mock.patch("win_icon.exe_icon_data_url",
+                        side_effect=ValueError("bad pe")):
+            self.assertIsNone(app._desktop_icon("trae"))
+
+    def test_bootstrap_desktop_icons_map_all_platforms(self):
+        api = app.Api(initial_theme={"dark": False, "accent": [1, 2, 3]})
+        icons = {
+            "workbuddy": "data:image/png;base64,W",
+            "workbuddy-ai": None,
+            "qoder": "data:image/png;base64,Q",
+            "trae": None,
+        }
+        with mock.patch.object(app, "_process_images", return_value=set()), \
+             mock.patch.object(app, "_registry_installs", return_value=[]), \
+             mock.patch.object(app, "_desktop_icon",
+                               side_effect=lambda kind: icons[kind]) as icon:
+            data = api.bootstrap()
+        self.assertEqual(set(data["desktop_icons"]),
+                         {"workbuddy", "workbuddy-ai", "qoder", "trae"})
+        self.assertEqual(data["desktop_icons"], icons)
+        self.assertEqual(icon.call_count, 4)
+        self.assertEqual({call.args[0] for call in icon.call_args_list},
+                         set(icons))
+        for item in data["desktop"].values():
+            self.assertEqual(set(item),
+                             {"installed", "running", "path", "source"})
+
     def test_reimport_local_ai_uses_only_ai_auth(self):
         ai_src = self.write_session("ai-auth.info", make_session())
         cn_src = self.write_session(
