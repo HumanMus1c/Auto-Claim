@@ -8,8 +8,8 @@ JS 通过 window.pywebview.api.* 调用这里的函数。
   - 命令统一走进程内 _run()（不用 subprocess，避免打包后递归启动）
   - 每个耗时调用都走后台线程 + 完成事件，界面不会被长超时请求卡住
   - 路径与超时集中在这里，前端只管渲染
-  - 计划任务通过 --service / --qoder-service / --trae-service 三个无窗口
-    入口回调本 exe，三条链路都不依赖系统 Python
+  - 计划任务通过 --service / --qoder-service / --trae-service /
+    --minimax-service / --doubao-service 无窗口入口回调本 exe，各条链路都不依赖系统 Python
   - --tray 让控制台只进托盘、不显示窗口也不抢焦点，供计划任务失败后唤起
 """
 
@@ -185,6 +185,80 @@ def _locate_trae():
 
 TRAE = _locate_trae()
 
+MINIMAX_SEARCHED = []
+
+
+def _locate_minimax():
+    """定位 minimax_signin.py，规则与 Qoder / Trae 保持一致。"""
+    override = (os.environ.get("WORKBUDDY_MINIMAX_SIGNIN")
+                or os.environ.get("MINIMAX_SIGNIN"))
+    if override:
+        return override
+
+    roots = []
+    if getattr(sys, "frozen", False):
+        roots.append(os.path.dirname(os.path.abspath(sys.executable)))
+    roots.extend([HERE, os.getcwd()])
+
+    global MINIMAX_SEARCHED
+    MINIMAX_SEARCHED = []
+    seen = set()
+    for start in roots:
+        path = os.path.abspath(start)
+        for _ in range(6):
+            if path in seen:
+                break
+            seen.add(path)
+            candidate = os.path.join(path, "minimax_signin.py")
+            MINIMAX_SEARCHED.append(candidate)
+            if os.path.isfile(candidate):
+                return candidate
+            parent = os.path.dirname(path)
+            if parent == path:
+                break
+            path = parent
+    return os.path.join(HERE, "minimax_signin.py")
+
+
+MINIMAX = _locate_minimax()
+
+DOUBAO_SEARCHED = []
+
+
+def _locate_doubao():
+    """定位 doubao_signin.py，规则与 Qoder / Trae 保持一致。"""
+    override = (os.environ.get("WORKBUDDY_DOUBAO_SIGNIN")
+                or os.environ.get("DOUBAO_SIGNIN"))
+    if override:
+        return override
+
+    roots = []
+    if getattr(sys, "frozen", False):
+        roots.append(os.path.dirname(os.path.abspath(sys.executable)))
+    roots.extend([HERE, os.getcwd()])
+
+    global DOUBAO_SEARCHED
+    DOUBAO_SEARCHED = []
+    seen = set()
+    for start in roots:
+        path = os.path.abspath(start)
+        for _ in range(6):
+            if path in seen:
+                break
+            seen.add(path)
+            candidate = os.path.join(path, "doubao_signin.py")
+            DOUBAO_SEARCHED.append(candidate)
+            if os.path.isfile(candidate):
+                return candidate
+            parent = os.path.dirname(path)
+            if parent == path:
+                break
+            path = parent
+    return os.path.join(HERE, "doubao_signin.py")
+
+
+DOUBAO = _locate_doubao()
+
 
 # ---------- 桌面端安装 / 运行探测 ----------
 #
@@ -237,6 +311,23 @@ _DESKTOP_HINTS = {
         "dirs": (r"%LOCALAPPDATA%\Programs\Trae CN",
                  r"%LOCALAPPDATA%\Programs\Trae",
                  r"%ProgramFiles%\Trae CN"),
+        "launcher": None,
+    },
+    "minimax": {
+        "keywords": ("minimax",),
+        "dirs": (r"%LOCALAPPDATA%\Programs\MiniMax",
+                 r"%LOCALAPPDATA%\Programs\MiniMax Code",
+                 r"%LOCALAPPDATA%\Programs\minimax-code",
+                 r"%ProgramFiles%\MiniMax",
+                 r"%ProgramFiles%\MiniMax Code"),
+        "launcher": None,
+    },
+    "doubao": {
+        "keywords": ("doubao", "豆包"),
+        "dirs": (r"%LOCALAPPDATA%\Programs\Doubao",
+                 r"%LOCALAPPDATA%\Doubao",
+                 r"%ProgramFiles%\Doubao",
+                 r"%ProgramFiles(x86)%\Doubao"),
         "launcher": None,
     },
 }
@@ -578,11 +669,31 @@ def _trae_log_path():
     return os.path.join(os.path.dirname(os.path.abspath(TRAE)), "trae_signin.log")
 
 
+def _minimax_log_path():
+    """minimax_signin.py 的默认日志位置；环境变量优先。"""
+    override = os.environ.get("MINIMAX_SIGNIN_LOG")
+    if override:
+        return override
+    return os.path.join(os.path.dirname(os.path.abspath(MINIMAX)),
+                        "minimax_signin.log")
+
+
+def _doubao_log_path():
+    """doubao_signin.py 的默认日志位置；环境变量优先。"""
+    override = os.environ.get("DOUBAO_SIGNIN_LOG")
+    if override:
+        return override
+    return os.path.join(os.path.dirname(os.path.abspath(DOUBAO)),
+                        "doubao_signin.log")
+
+
 SERVICE_ENTRY = {
     "workbuddy": "--service",
     "workbuddy-ai": "--workbuddy-ai-service",
     "qoder": "--qoder-service",
     "trae": "--trae-service",
+    "minimax": "--minimax-service",
+    "doubao": "--doubao-service",
 }
 
 
@@ -908,6 +1019,73 @@ def _load_trae():
         return module
 
 
+# MiniMax Code / 豆包同样按路径加载，避免与 exe 内可能存在的同名模块冲突。
+_MINIMAX_MODULE = None
+_MINIMAX_LOAD_LOCK = threading.Lock()
+_MINIMAX_LOCK = threading.RLock()
+_DOUBAO_MODULE = None
+_DOUBAO_LOAD_LOCK = threading.Lock()
+_DOUBAO_LOCK = threading.RLock()
+
+
+def _load_minimax():
+    """按路径加载 minimax_signin.py，且只加载一次。"""
+    global _MINIMAX_MODULE
+    if _MINIMAX_MODULE is not None:
+        return _MINIMAX_MODULE
+
+    with _MINIMAX_LOAD_LOCK:
+        if _MINIMAX_MODULE is not None:
+            return _MINIMAX_MODULE
+
+        import importlib.util
+
+        alias = "_workbuddy_minimax"
+        spec = importlib.util.spec_from_file_location(alias, MINIMAX)
+        if spec is None or spec.loader is None:
+            raise ImportError("无法读取 %s" % MINIMAX)
+
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[alias] = module
+        try:
+            spec.loader.exec_module(module)
+        except BaseException:
+            sys.modules.pop(alias, None)
+            raise
+
+        _MINIMAX_MODULE = module
+        return module
+
+
+def _load_doubao():
+    """按路径加载 doubao_signin.py，且只加载一次。"""
+    global _DOUBAO_MODULE
+    if _DOUBAO_MODULE is not None:
+        return _DOUBAO_MODULE
+
+    with _DOUBAO_LOAD_LOCK:
+        if _DOUBAO_MODULE is not None:
+            return _DOUBAO_MODULE
+
+        import importlib.util
+
+        alias = "_workbuddy_doubao"
+        spec = importlib.util.spec_from_file_location(alias, DOUBAO)
+        if spec is None or spec.loader is None:
+            raise ImportError("无法读取 %s" % DOUBAO)
+
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[alias] = module
+        try:
+            spec.loader.exec_module(module)
+        except BaseException:
+            sys.modules.pop(alias, None)
+            raise
+
+        _DOUBAO_MODULE = module
+        return module
+
+
 def _invoke_qoder(action, dry_run=False, once=False):
     """在进程内运行 qoder_signin.py，并通过临时替换 emit() 捕获结果。
 
@@ -941,6 +1119,59 @@ def _invoke_qoder(action, dry_run=False, once=False):
         captured.append("异常：%s: %s" % (type(exc).__name__, exc))
     finally:
         qoder.emit = original_emit
+    return code, "\n".join(captured)
+
+
+def _invoke_minimax(action, dry_run=False, once=False, allow_refresh=True):
+    """在进程内运行 minimax_signin.py，并临时替换 emit() 捕获 JSON 结果。"""
+    minimax = _load_minimax()
+    minimax._started_at = time.monotonic()
+
+    captured = []
+    original_emit = minimax.emit
+
+    def capture(out, action, quiet=False):
+        text = json.dumps(out, ensure_ascii=False, default=str)
+        redact = getattr(minimax, "_redact", None)
+        captured.append(redact(text) if redact else text)
+
+    minimax.emit = capture
+    try:
+        code = minimax.run(action, dry_run=dry_run, once=once,
+                           allow_refresh=allow_refresh)
+    except SystemExit as exc:
+        code = exc.code if isinstance(exc.code, int) else 1
+    except Exception as exc:
+        code = 1
+        captured.append("异常：%s: %s" % (type(exc).__name__, exc))
+    finally:
+        minimax.emit = original_emit
+    return code, "\n".join(captured)
+
+
+def _invoke_doubao(action, dry_run=False, once=False, profile=None):
+    """在进程内运行 doubao_signin.py，并临时替换 emit() 捕获 JSON 结果。"""
+    doubao = _load_doubao()
+    doubao._started_at = time.monotonic()
+
+    captured = []
+    original_emit = doubao.emit
+
+    def capture(out, action, quiet=False):
+        text = json.dumps(out, ensure_ascii=False, default=str)
+        redact = getattr(doubao, "_redact", None)
+        captured.append(redact(text) if redact else text)
+
+    doubao.emit = capture
+    try:
+        code = doubao.run(action, dry_run=dry_run, once=once, profile=profile)
+    except SystemExit as exc:
+        code = exc.code if isinstance(exc.code, int) else 1
+    except Exception as exc:
+        code = 1
+        captured.append("异常：%s: %s" % (type(exc).__name__, exc))
+    finally:
+        doubao.emit = original_emit
     return code, "\n".join(captured)
 
 
@@ -1228,6 +1459,66 @@ def _append_qoder_log(payload):
             fh.write(line)
     except (OSError, TypeError, ValueError):
         pass
+
+
+def _script_log_snapshot(path, limit=40):
+    """读取脚本日志末尾几行，供监控页展示。"""
+    try:
+        stat = os.stat(path)
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            lines = [line.rstrip("\r\n") for line in fh]
+    except OSError:
+        return {"path": path, "at": None, "lines": []}
+    return {
+        "path": path,
+        "at": time.strftime("%Y-%m-%d %H:%M:%S",
+                            time.localtime(stat.st_mtime)),
+        "lines": [line for line in lines if line.strip()][-limit:],
+    }
+
+
+def _minimax_log_snapshot(limit=40):
+    return _script_log_snapshot(_minimax_log_path(), limit)
+
+
+def _doubao_log_snapshot(limit=40):
+    return _script_log_snapshot(_doubao_log_path(), limit)
+
+
+def _append_script_log(path, payload, redact=None):
+    """把手动操作结果写入对应脚本日志并做脱敏。"""
+    if not isinstance(payload, dict):
+        return
+    try:
+        text = json.dumps(payload, ensure_ascii=False, default=str)
+        if redact:
+            try:
+                text = redact(text)
+            except Exception:
+                pass
+        line = "[%s] %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), text)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(line)
+    except (OSError, TypeError, ValueError):
+        pass
+
+
+def _append_minimax_log(payload):
+    redact = None
+    try:
+        redact = getattr(_load_minimax(), "_redact", None)
+    except Exception:
+        pass
+    _append_script_log(_minimax_log_path(), payload, redact)
+
+
+def _append_doubao_log(payload):
+    redact = None
+    try:
+        redact = getattr(_load_doubao(), "_redact", None)
+    except Exception:
+        pass
+    _append_script_log(_doubao_log_path(), payload, redact)
 
 
 # 成长中心状态文案：后端写“数据变化”日志时使用。
@@ -1608,6 +1899,13 @@ class Api:
         self._wbai_busy = False
         self._wbai_state_lock = threading.Lock()
         self._wbai_last = None
+        # MiniMax Code 与豆包各自使用独立忙碌状态，不与其它模块互相阻塞。
+        self._minimax_busy = False
+        self._minimax_state_lock = threading.Lock()
+        self._minimax_last = None
+        self._doubao_busy = False
+        self._doubao_state_lock = threading.Lock()
+        self._doubao_last = None
         # 创建窗口之前探测到的主题，随 bootstrap 首批数据交给前端。
         self._initial_theme = dict(initial_theme or _system_theme())
 
@@ -1633,7 +1931,8 @@ class Api:
         避免每次启动都是一片「—」。
         """
         _trace("bootstrap 被调用")
-        desktop_kinds = ("workbuddy", "workbuddy-ai", "qoder", "trae")
+        desktop_kinds = ("workbuddy", "workbuddy-ai", "qoder", "trae",
+                         "minimax", "doubao")
         return {
             "python": sys.version.split()[0],
             "executable": sys.executable,
@@ -1649,6 +1948,12 @@ class Api:
             "trae": TRAE,
             "trae_exists": os.path.exists(TRAE),
             "trae_searched": list(TRAE_SEARCHED),
+            "minimax": MINIMAX,
+            "minimax_exists": os.path.exists(MINIMAX),
+            "minimax_searched": list(MINIMAX_SEARCHED),
+            "doubao": DOUBAO,
+            "doubao_exists": os.path.exists(DOUBAO),
+            "doubao_searched": list(DOUBAO_SEARCHED),
             # 本机桌面端安装 / 运行状态：侧边栏状态点用它区分
             # 「未安装」「已安装未登录」「已连接」，而不是只看登录态
             "desktop": {kind: _desktop_state(kind) for kind in desktop_kinds},
@@ -2912,6 +3217,409 @@ class Api:
         _append_log("Trae 计划任务 %s: %s" % (action, text))
         return result
 
+    # ---------- MiniMax Code 监控 ----------
+
+    @staticmethod
+    def _summarize_minimax(payload):
+        """把 minimax_signin.py 的 JSON 结果拍平成可读日志行。"""
+        if not isinstance(payload, dict):
+            return []
+        lines = []
+        for key, label in (
+            ("result", "结果"),
+            ("report", ""),
+            ("description", ""),
+            ("points", "积分"),
+            ("day_no", "第几天"),
+            ("consecutive_days", "连签天数"),
+            ("ledger_verified", "账本复核"),
+            ("credit_entries", "账本笔数"),
+            ("http", "HTTP"),
+            ("token_expires_at", "令牌到期"),
+        ):
+            value = payload.get(key)
+            if value is None or value == "":
+                continue
+            text = ("是" if value is True else "否") if isinstance(value, bool) \
+                else str(value)
+            lines.append(("  %-14s %s" % (label, text)).rstrip()
+                         if label else "  " + text)
+        return lines
+
+    def minimax_monitor(self):
+        """读取 MiniMax Code 登录态、签到面板与离线体检（只读）。"""
+        log = _minimax_log_snapshot()
+        desktop = _desktop_state("minimax")
+        result = {"path": MINIMAX, "log": log, "desktop": desktop}
+        with self._minimax_state_lock:
+            busy = self._minimax_busy
+        if not os.path.isfile(MINIMAX):
+            result.update(ok=False, error="未找到 minimax_signin.py",
+                          searched=list(MINIMAX_SEARCHED))
+        elif busy:
+            result = dict(self._minimax_last or {})
+            result.update(ok=bool(result.get("ok", True)), busy=True,
+                          log=log, path=MINIMAX, desktop=desktop)
+            result.setdefault("error", "MiniMax 任务正在执行，请稍后再刷新")
+        else:
+            status = doctor = None
+            errors = []
+            with _MINIMAX_LOCK:
+                try:
+                    _code, out = _invoke_minimax("status")
+                    status = self._parse_payload(out)
+                    if status is None:
+                        errors.append("status 未返回 JSON")
+                except Exception as exc:
+                    errors.append("status: %s: %s" % (type(exc).__name__, exc))
+
+                try:
+                    _code, out = _invoke_minimax("doctor")
+                    doctor = self._parse_payload(out)
+                    if doctor is None:
+                        errors.append("doctor 未返回 JSON")
+                except Exception as exc:
+                    errors.append("doctor: %s: %s" % (type(exc).__name__, exc))
+
+            result.update(
+                ok=bool(status or doctor),
+                healthy=bool(status and status.get("result") == "OK"),
+                status=status,
+                doctor=doctor,
+                at=time.strftime("%Y-%m-%d %H:%M:%S"),
+                errors=errors or None,
+            )
+            self._minimax_last = dict(result)
+        return result
+
+    def minimax_claim(self, dry_run=False):
+        """异步执行 MiniMax Code 签到，结果通过 minimax_done 事件推送。"""
+        if not os.path.isfile(MINIMAX):
+            return {"ok": False, "error": "未找到 minimax_signin.py"}
+        with self._minimax_state_lock:
+            if self._minimax_busy:
+                return {"ok": False, "error": "MiniMax 签到已经在执行"}
+            self._minimax_busy = True
+
+        threading.Thread(target=self._minimax_claim_worker,
+                         args=(bool(dry_run),), daemon=True).start()
+        _append_log("MiniMax：开始签到")
+        return {"ok": True, "dry_run": bool(dry_run)}
+
+    def _minimax_claim_worker(self, dry_run=False):
+        event = {"exit": 2, "payload": None, "dry_run": dry_run}
+        try:
+            self._push("minimax_log", "[%s] 开始 MiniMax 签到"
+                       % time.strftime("%H:%M:%S"))
+            with _MINIMAX_LOCK:
+                code, out = _invoke_minimax("auto", dry_run=dry_run)
+            payload = self._parse_payload(out)
+            _append_minimax_log(payload)
+            lines = self._summarize_minimax(payload)
+            if not lines:
+                lines = [line for line in out.splitlines() if line.strip()]
+            for line in lines:
+                self._push("minimax_log", line)
+                _append_log("MiniMax " + line.strip())
+            event = {"exit": code, "payload": payload, "dry_run": dry_run}
+        except Exception as exc:
+            detail = "%s: %s" % (type(exc).__name__, exc)
+            _append_minimax_log({"result": "ERROR", "report": detail})
+            self._push("minimax_log", "MiniMax 签到异常：" + detail)
+            _append_log("MiniMax 签到异常：" + detail)
+            event["error"] = detail
+        finally:
+            event["log"] = _minimax_log_snapshot()
+            event["at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            with self._minimax_state_lock:
+                self._minimax_busy = False
+            self._push("minimax_done", event)
+
+    def minimax_service_status(self):
+        """读取 MinimaxDailyCheckin 计划任务状态。"""
+        try:
+            import win_service
+            return win_service.minimax_status(_minimax_log_path())
+        except Exception as exc:
+            return _service_status_failure(exc)
+
+    def minimax_service_action(self, action):
+        """安装/卸载/启用/停用/立即运行/停止 MiniMax 计划任务。"""
+        allowed = ("install", "uninstall", "enable", "disable", "run", "stop")
+        if action not in allowed:
+            return {"ok": False, "error": "未知服务操作：%s" % action}
+
+        result = None
+        error = None
+        try:
+            import win_service
+            if action == "install":
+                if not os.path.isfile(MINIMAX):
+                    error = _missing_script("minimax_signin.py", "MiniMax")
+                else:
+                    runner, prefix = _service_runner("minimax")
+                    result = win_service.install_minimax(
+                        MINIMAX, runner=runner, runner_args=prefix)
+            else:
+                result = win_service.minimax_action(action)
+        except Exception as exc:
+            error = _service_error(exc)
+
+        if result is None:
+            result = error or {"ok": False, "error": "MiniMax 计划任务安装失败"}
+        result["status"] = self.minimax_service_status()
+        text = result.get("message") or result.get("error") or "操作完成"
+        _append_log("MiniMax 计划任务 %s: %s" % (action, text))
+        return result
+
+    # ---------- 豆包多账号监控 ----------
+
+    @staticmethod
+    def _summarize_doubao(payload):
+        """把 doubao_signin.py 的结果拍平成可读日志行。"""
+        if not isinstance(payload, dict):
+            return []
+        lines = []
+        report = payload.get("report")
+        if report:
+            lines.append("  " + str(report))
+        for key, label in (("points", "本次获得"), ("signed", "成功"),
+                           ("already", "已签"), ("no_task", "无任务"),
+                           ("failed", "失败"), ("accounts", "账号")):
+            value = payload.get(key)
+            if value is None or value == "":
+                continue
+            lines.append("  %-10s %s" % (label, value))
+        for row in payload.get("per_account") or []:
+            if not isinstance(row, dict):
+                continue
+            mark = "✔" if row.get("ok") else "✖"
+            extra = ""
+            if row.get("points"):
+                extra = " +%s" % row.get("points")
+            lines.append("  %s %s%s %s" % (
+                mark, row.get("name") or "账号", extra,
+                row.get("message") or row.get("outcome") or ""))
+        return lines
+
+    def doubao_monitor(self, profile=None):
+        """读取豆包账号、签到状态与本机登录态检测结果（只读）。"""
+        log = _doubao_log_snapshot()
+        desktop = _desktop_state("doubao")
+        result = {"path": DOUBAO, "log": log, "desktop": desktop}
+        with self._doubao_state_lock:
+            busy = self._doubao_busy
+        if not os.path.isfile(DOUBAO):
+            result.update(ok=False, error="未找到 doubao_signin.py",
+                          searched=list(DOUBAO_SEARCHED))
+        elif busy:
+            result = dict(self._doubao_last or {})
+            result.update(ok=bool(result.get("ok", True)), busy=True,
+                          log=log, path=DOUBAO, desktop=desktop)
+            result.setdefault("error", "豆包任务正在执行，请稍后再刷新")
+        else:
+            status = doctor = None
+            errors = []
+            accounts = []
+            with _DOUBAO_LOCK:
+                try:
+                    _code, out = _invoke_doubao("status", profile=profile)
+                    status = self._parse_payload(out)
+                    if status is None:
+                        errors.append("status 未返回 JSON")
+                except Exception as exc:
+                    errors.append("status: %s: %s" % (type(exc).__name__, exc))
+
+                try:
+                    _code, out = _invoke_doubao("doctor", profile=profile)
+                    doctor = self._parse_payload(out)
+                    if doctor is None:
+                        errors.append("doctor 未返回 JSON")
+                except Exception as exc:
+                    errors.append("doctor: %s: %s" % (type(exc).__name__, exc))
+
+                try:
+                    doubao = _load_doubao()
+                    stored = doubao.load_accounts(include_cookies=False)
+                    accounts = [{"id": item.get("id") or "",
+                                 "name": item.get("name")
+                                         or item.get("id") or "豆包",
+                                 "source": item.get("source") or "",
+                                 "added_at": item.get("added_at") or "",
+                                 "updated_at": item.get("updated_at") or ""}
+                                for item in stored]
+                except Exception as exc:
+                    errors.append("accounts: %s: %s"
+                                  % (type(exc).__name__, exc))
+
+            result.update(
+                ok=bool(status or doctor),
+                healthy=bool(status and status.get("result") == "OK"),
+                status=status,
+                doctor=doctor,
+                accounts=accounts,
+                at=time.strftime("%Y-%m-%d %H:%M:%S"),
+                errors=errors or None,
+            )
+            self._doubao_last = dict(result)
+        return result
+
+    def doubao_claim(self, dry_run=False, profile=None):
+        """异步执行豆包签到，结果通过 doubao_done 事件推送。"""
+        if not os.path.isfile(DOUBAO):
+            return {"ok": False, "error": "未找到 doubao_signin.py"}
+        with self._doubao_state_lock:
+            if self._doubao_busy:
+                return {"ok": False, "error": "豆包签到已经在执行"}
+            self._doubao_busy = True
+
+        threading.Thread(target=self._doubao_claim_worker,
+                         args=(bool(dry_run), profile), daemon=True).start()
+        _append_log("豆包：开始签到")
+        return {"ok": True, "dry_run": bool(dry_run)}
+
+    def _doubao_claim_worker(self, dry_run=False, profile=None):
+        event = {"exit": 2, "payload": None, "dry_run": dry_run}
+        try:
+            self._push("doubao_log", "[%s] 开始豆包签到"
+                       % time.strftime("%H:%M:%S"))
+            with _DOUBAO_LOCK:
+                code, out = _invoke_doubao("auto", dry_run=dry_run,
+                                           profile=profile)
+            payload = self._parse_payload(out)
+            _append_doubao_log(payload)
+            lines = self._summarize_doubao(payload)
+            if not lines:
+                lines = [line for line in out.splitlines() if line.strip()]
+            for line in lines:
+                self._push("doubao_log", line)
+                _append_log("豆包 " + line.strip())
+            event = {"exit": code, "payload": payload, "dry_run": dry_run}
+        except Exception as exc:
+            detail = "%s: %s" % (type(exc).__name__, exc)
+            _append_doubao_log({"result": "ERROR", "report": detail})
+            self._push("doubao_log", "豆包签到异常：" + detail)
+            _append_log("豆包签到异常：" + detail)
+            event["error"] = detail
+        finally:
+            event["log"] = _doubao_log_snapshot()
+            event["at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            with self._doubao_state_lock:
+                self._doubao_busy = False
+            self._push("doubao_done", event)
+
+    def doubao_import(self, profile=None):
+        """扫描本机豆包客户端 / 浏览器 Cookie 库并导入多账号库。"""
+        if not os.path.isfile(DOUBAO):
+            return {"ok": False, "error": "未找到 doubao_signin.py"}
+        with self._doubao_state_lock:
+            if self._doubao_busy:
+                return {"ok": False, "error": "豆包任务正在执行，请稍后再试"}
+        try:
+            with _DOUBAO_LOCK:
+                doubao = _load_doubao()
+                doubao._started_at = time.monotonic()
+                result = doubao.import_local(profile=profile)
+        except Exception as exc:
+            return {"ok": False,
+                    "error": "%s: %s" % (type(exc).__name__, exc)}
+
+        result = result if isinstance(result, dict) else {}
+        ok = bool(result.get("imported") or result.get("updated"))
+        payload = {
+            "result": "OK" if ok else "NO_AUTH",
+            "report": result.get("message") or "",
+            "imported": result.get("imported") or [],
+            "updated": result.get("updated") or [],
+            "errors": result.get("errors") or [],
+            "found": result.get("found") or 0,
+            "ok": ok,
+        }
+        _append_doubao_log(payload)
+        _append_log("豆包 导入账号：%s" % (payload["report"] or "完成"))
+        return payload
+
+    def doubao_account_action(self, action, account_id=None, payload=None):
+        """豆包账号新增/删除/改名（同步返回，前端 await）。"""
+        if action not in ("add", "remove", "rename"):
+            return {"ok": False, "error": "未知账号操作：%s" % action}
+        with self._doubao_state_lock:
+            if self._doubao_busy:
+                return {"ok": False, "error": "豆包任务正在执行，请稍后再试"}
+
+        payload = payload if isinstance(payload, dict) else {}
+        try:
+            with _DOUBAO_LOCK:
+                doubao = _load_doubao()
+                doubao._started_at = time.monotonic()
+                if action == "add":
+                    summary = doubao.add_account(
+                        payload.get("cookie") or "",
+                        name=payload.get("name") or "",
+                        source="manual",
+                        seed=payload.get("seed") or "")
+                    result = {
+                        "ok": True,
+                        "report": "已保存豆包账号：%s"
+                                  % (summary.get("name") or summary.get("id")),
+                        "account": summary,
+                    }
+                else:
+                    if action == "remove":
+                        done = doubao.remove_account(account_id)
+                        label = "已删除豆包账号"
+                    else:
+                        done = doubao.rename_account(
+                            account_id, payload.get("name") or "")
+                        label = "已重命名豆包账号"
+                    result = ({"ok": True, "report": label} if done
+                              else {"ok": False, "error": "账号不存在"})
+        except Exception as exc:
+            return {"ok": False,
+                    "error": "%s: %s" % (type(exc).__name__, exc)}
+
+        _append_doubao_log(result)
+        text = result.get("report") or result.get("error") or "账号操作完成"
+        _append_log("豆包账号 %s: %s" % (action, text))
+        return result
+
+    def doubao_service_status(self):
+        """读取 DoubaoDailyCheckin 计划任务状态。"""
+        try:
+            import win_service
+            return win_service.doubao_status(_doubao_log_path())
+        except Exception as exc:
+            return _service_status_failure(exc)
+
+    def doubao_service_action(self, action):
+        """安装/卸载/启用/停用/立即运行/停止豆包计划任务。"""
+        allowed = ("install", "uninstall", "enable", "disable", "run", "stop")
+        if action not in allowed:
+            return {"ok": False, "error": "未知服务操作：%s" % action}
+
+        result = None
+        error = None
+        try:
+            import win_service
+            if action == "install":
+                if not os.path.isfile(DOUBAO):
+                    error = _missing_script("doubao_signin.py", "豆包")
+                else:
+                    runner, prefix = _service_runner("doubao")
+                    result = win_service.install_doubao(
+                        DOUBAO, runner=runner, runner_args=prefix)
+            else:
+                result = win_service.doubao_action(action)
+        except Exception as exc:
+            error = _service_error(exc)
+
+        if result is None:
+            result = error or {"ok": False, "error": "豆包计划任务安装失败"}
+        result["status"] = self.doubao_service_status()
+        text = result.get("message") or result.get("error") or "操作完成"
+        _append_log("豆包 计划任务 %s: %s" % (action, text))
+        return result
+
     def system_theme(self):
         """把注册表里读到的亮/暗与强调色交给前端做初始配色。"""
         theme = _system_theme()
@@ -3061,7 +3769,8 @@ def _side_service_main(name, loader, argv):
                     % (name, action))
         return 2
 
-    kind = "qoder" if name.startswith("qoder") else "trae"
+    kind = next((item for item in ("qoder", "trae", "minimax", "doubao")
+                 if name.startswith(item)), "trae")
     started = time.monotonic()
     stdout = ""
     try:
@@ -3107,18 +3816,23 @@ def _side_service_main(name, loader, argv):
 SERVICE_TASK_NAME = {"workbuddy": "WorkBuddyAutoSignin",
                      "workbuddy-ai": "WorkBuddyAIAutoSignin",
                      "qoder": "QoderDailyCredits",
-                     "trae": "TraeDailyCheckin"}
+                     "trae": "TraeDailyCheckin",
+                     "minimax": "MinimaxDailyCheckin",
+                     "doubao": "DoubaoDailyCheckin"}
 
 # 计划任务的 ExecutionTimeLimit 减去 60 秒安全余量；重试必须在这之内结束，
 # 否则任务会被任务计划程序直接强杀，连重试结论都写不回去。
 SERVICE_TIME_LIMIT = {"workbuddy": 540, "workbuddy-ai": 540,
-                      "qoder": 240, "trae": 540}
+                      "qoder": 240, "trae": 540,
+                      "minimax": 540, "doubao": 540}
 
 RETRY_MIN_SECONDS = 60         # 剩余时间不足这么多就不重试
 SURFACE_COOLDOWN = 6 * 3600    # 同一类型失败，6 小时内不重复拉起窗口
 
 FAIL_RESULTS = ("ERROR", "AUTH_ERROR", "NO_AUTH", "NO_CLIENT",
-                "INACTIVE", "EXPIRED", "FAILED")
+                "INACTIVE", "EXPIRED", "FAILED", "NETWORK", "TIMEOUT",
+                "AUTH_REJECTED", "AUTH_REQUIRED", "AUTH_READONLY_EXPIRED",
+                "FORBIDDEN", "NO_ACCOUNT")
 
 
 def _service_log_path(kind):
@@ -3128,6 +3842,10 @@ def _service_log_path(kind):
         return _qoder_log_path()
     if kind == "trae":
         return _trae_log_path()
+    if kind == "minimax":
+        return _minimax_log_path()
+    if kind == "doubao":
+        return _doubao_log_path()
     return _signin_log_path()
 
 
@@ -3225,19 +3943,35 @@ def _reimport_local(kind):
                 return False, "未找到本机 %s 登录态" % label
             return True, "已重新读取本机 %s 登录态" % label
 
-        trae = _load_trae()
-        payload = trae.import_local()
-        ok = payload.get("result") in ("OK", "NO_CHANGE")
-        report = payload.get("report") or ("已重新导入本机 Trae 登录态"
-                                           if ok else "本机 Trae 登录态不可用")
+        if kind == "minimax":
+            doctor = _load_minimax().run_doctor()
+            ok = bool(doctor.get("result") == "OK" or (
+                doctor.get("credential_path")
+                and doctor.get("has_refresh_token")))
+            report = doctor.get("report") or (
+                "已重新读取本机 MiniMax Code 登录态" if ok
+                else "本机 MiniMax Code 登录态不可用")
+        elif kind == "doubao":
+            payload = _load_doubao().import_local()
+            ok = bool(payload.get("imported") or payload.get("updated"))
+            report = payload.get("message") or (
+                "已重新导入本机豆包登录态" if ok else "本机豆包登录态不可用")
+        else:
+            trae = _load_trae()
+            payload = trae.import_local()
+            ok = payload.get("result") in ("OK", "NO_CHANGE")
+            report = payload.get("report") or (
+                "已重新导入本机 Trae 登录态" if ok else "本机 Trae 登录态不可用")
         return ok, str(report)
     except Exception as exc:
         return False, "重新导入登录态失败：%s: %s" % (type(exc).__name__, exc)
 
 
 def _run_side_once(kind, action, loader=None, budget=None):
-    """跑一次 Qoder / Trae 的 main()；budget 用于压缩重试的时间预算。"""
-    module = (loader or (_load_qoder if kind == "qoder" else _load_trae))()
+    """跑一次 Qoder / Trae / MiniMax / 豆包的 main()；budget 压缩重试预算。"""
+    loaders = {"qoder": _load_qoder, "trae": _load_trae,
+               "minimax": _load_minimax, "doubao": _load_doubao}
+    module = (loader or loaders.get(kind, _load_trae))()
     old_budget = getattr(module, "BUDGET_SECONDS", None)
     if budget and old_budget is not None:
         module.BUDGET_SECONDS = float(budget)
@@ -3400,6 +4134,10 @@ def _log_recovery(kind, record):
             _append_trae_log({"result": "RECOVERY", "report": line}, "recovery")
         elif kind == "qoder":
             _append_qoder_log({"result": "RECOVERY", "report": line})
+        elif kind == "minimax":
+            _append_minimax_log({"result": "RECOVERY", "report": line})
+        elif kind == "doubao":
+            _append_doubao_log({"result": "RECOVERY", "report": line})
         elif kind == "workbuddy-ai":
             _append_ai_log_line(line)
         else:
@@ -3778,6 +4516,12 @@ if __name__ == "__main__":
                                     sys.argv[2:]))
     if _entry == "--trae-service":
         sys.exit(_side_service_main("trae-service", _load_trae,
+                                    sys.argv[2:]))
+    if _entry == "--minimax-service":
+        sys.exit(_side_service_main("minimax-service", _load_minimax,
+                                    sys.argv[2:]))
+    if _entry == "--doubao-service":
+        sys.exit(_side_service_main("doubao-service", _load_doubao,
                                     sys.argv[2:]))
 
     # edgechromium 后端会接管 stdout/stderr，异常信息经常整个丢失。

@@ -21,8 +21,14 @@ FINGERPRINTS = ["_diag_dir", "_safe_worker", "_service_main",
                 "acquire_single_instance", "UIWatchdog",
                 "IconManager", "_load_trae", "trae_monitor",
                 "trae_service_status", "trae_account_action",
+                # MiniMax Code / 豆包监控页、导入与账号库
+                "_load_minimax", "minimax_monitor", "minimax_claim",
+                "_load_doubao", "doubao_monitor", "doubao_claim",
+                "doubao_import", "doubao_account_action",
+                "MinimaxDailyCheckin", "DoubaoDailyCheckin",
                 # 计划任务解耦系统 Python：exe 自服务入口 + 可读失败提示
                 "_side_service_main", "--trae-service", "--qoder-service",
+                "--minimax-service", "--doubao-service",
                 "describe_error", "_missing_script",
                 # 失败自愈：写失败记录、重新导入登录态、限时重试、拉起控制台
                 "service_alerts", "service_alert_retry",

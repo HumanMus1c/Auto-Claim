@@ -12,7 +12,7 @@
 只读检查，不会改动任何东西：
 
 ```powershell
-$names = 'WorkBuddyAutoSignin','WorkBuddyGrowthPoll','QoderDailyCredits','TraeDailyCheckin'
+$names = 'WorkBuddyAutoSignin','WorkBuddyGrowthPoll','QoderDailyCredits','TraeDailyCheckin','MinimaxDailyCheckin','DoubaoDailyCheckin'
 foreach ($n in $names) {
     $t = Get-ScheduledTask -TaskName $n -TaskPath '\' -ErrorAction SilentlyContinue
     if ($t) {
@@ -57,7 +57,7 @@ git pull --ff-only
 
 任选一种，都会以 `Priority=5` 重新注册：
 
-- **控制台**：对应模块的「计划任务」卡片 →「安装 / 修复」（WorkBuddy / Qoder / Trae 三个模块各自操作自己的任务），按提示二次确认。
+- **控制台**：对应模块的「计划任务」卡片 →「安装 / 修复」（六个模块各自操作自己的任务：WorkBuddy / WorkBuddy AI 共用 WorkBuddy 的两个任务，Qoder、Trae、MiniMax Code、豆包各有独立任务），按提示二次确认。
 - **安装脚本**（在仓库根目录执行）：
 
   ```powershell
@@ -65,7 +65,7 @@ git pull --ff-only
   powershell -ExecutionPolicy Bypass -File install-qoder-windows.ps1
   ```
 
-  Trae 的任务目前只在控制台里安装 / 修复。
+  Trae、MiniMax Code、豆包的任务目前只在控制台里安装 / 修复；控制台安装时同样写入 `Priority=5`。
 
 注意：重新注册会重新抽取随机触发时刻，这是预期行为（同一个基准点每次都会重新打散）。
 如果希望**保留现有触发时刻**，改用下面的方法 2。
@@ -75,7 +75,7 @@ git pull --ff-only
 适合不想重排时刻的机器：
 
 ```powershell
-$tasks = 'WorkBuddyAutoSignin','WorkBuddyGrowthPoll','QoderDailyCredits','TraeDailyCheckin'
+$tasks = 'WorkBuddyAutoSignin','WorkBuddyGrowthPoll','QoderDailyCredits','TraeDailyCheckin','MinimaxDailyCheckin','DoubaoDailyCheckin'
 foreach ($n in $tasks) {
     $t = Get-ScheduledTask -TaskName $n -TaskPath '\' -ErrorAction SilentlyContinue
     if ($t) {
@@ -149,24 +149,27 @@ Get-Process WorkBuddy,Qoder*,Trae* -ErrorAction SilentlyContinue |
 |---|---|
 | `client_launcher.py` | 拉起客户端时指定 `NORMAL_PRIORITY_CLASS`，并重置 Io/Memory 优先级；可选 `AUTO_CLAIM_LAUNCH_VIA_SHELL` 委托外壳 |
 | `install-windows.ps1`、`install-qoder-windows.ps1` | 新注册 / 重装任务时写入 `Priority=5` |
-| `dashboard/win_service.py` | 控制台「安装 / 修复」写入 `Priority=5`（WorkBuddy / Qoder / Trae） |
+| `dashboard/win_service.py` | 控制台「安装 / 修复」写入 `Priority=5`（WorkBuddy / Qoder / Trae / MiniMax / 豆包） |
+| `minimax_signin.py`、`doubao_signin.py` | 新增 MiniMax Code / 豆包的独立签到任务后端（只走本地凭据 + HTTP） |
 | `README.md` | 原理说明与快速修复命令 |
 | `docs/scheduled-task-update.md` | 本文，供其它机器同步后照做 |
 
 ## 六、探测「已签到」不再拉起客户端
 
-三个签到脚本（`signin.py` / `qoder_signin.py` / `trae_signin.py`）已把客户端拉起从
-silent 动作的入口推迟到真正需要的时候：
+五个签到脚本（`signin.py` / `qoder_signin.py` / `trae_signin.py` / `minimax_signin.py` / `doubao_signin.py`）
+都只走本地凭据 + HTTP，silent 动作不会为了探测或领取而拉起客户端：
 
 - 状态查询（WorkBuddy 的 `checkin-activity-status`、Qoder 的活动列表、Trae 的
-  `checkin_credits/status`）只用本地凭据 + HTTP，桌面端在不在都一样；已签到时
-  全程零拉起。
+  `checkin_credits/status`、MiniMax 的签到面板与积分账本、豆包的签到详情）只用
+  本地凭据 + HTTP，桌面端在不在都一样；已签到时全程零拉起。
 - 领取接口同样是纯 HTTP，默认不拉起桌面端。凭据解密失败如实报错，不再拉起
   重试（实测拉起也救不回，只会每次任务多拉一份）。确实需要托盘图标时显式设置
-  `AUTO_CLAIM_LAUNCH_CLIENT=1`，才会在确认未签、即将领取时按需拉起（每轮最多一次）。
+  `AUTO_CLAIM_LAUNCH_CLIENT=1`，才会在确认未签、即将领取时按需拉起（每轮最多一次）；
+  该开关只作用于 WorkBuddy，MiniMax / 豆包的签到不依赖客户端进程。
 - 手工命令（`auto` / `status` / `doctor` 等）永远不拉起。
 
 这项改动只涉及 Python 脚本，不改任务注册、优先级或触发时刻，**无需重装计划任务**。
 源码运行拉完代码即生效；打包版仍需按第 0 步重建 exe。原来的
 自动拉起默认关闭；`AUTO_CLAIM_LAUNCH_CLIENT=1` 用来显式恢复领取前拉起。
+MiniMax / 豆包不需要新增客户端拉起相关的环境变量。
 

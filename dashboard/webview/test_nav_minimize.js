@@ -15,8 +15,8 @@ const APP = path.join(__dirname, 'assets', 'app.js');
 const INDEX = path.join(__dirname, 'assets', 'index.html');
 const CSS = path.join(__dirname, 'assets', 'style.css');
 
-const PAGES = ['workbuddy', 'workbuddy-ai', 'qoder', 'trae'];
-const BADGE_LETTER = { workbuddy: 'W', 'workbuddy-ai': 'AI', qoder: 'Q', trae: 'T' };
+const PAGES = ['workbuddy', 'workbuddy-ai', 'qoder', 'trae', 'minimax', 'doubao'];
+const BADGE_LETTER = { workbuddy: 'W', 'workbuddy-ai': 'AI', qoder: 'Q', trae: 'T', minimax: 'M', doubao: 'D' };
 
 function buttons(ids) {
   return ids.map((id) => '<button id="' + id + '"></button>').join('');
@@ -72,6 +72,29 @@ const PAGE_HTML = {
     + '<p id="wbaiSvcAlert" hidden></p><span id="wbaiSvcState"></span>'
     + '<span id="wbaiSvcSummary"></span><div id="wbaiSvcTasks"></div>'
     + '<p id="wbaiSvcLog"></p><div id="wbaiAccounts"></div>',
+  minimax: buttons([
+    'btnMinimaxRefresh', 'btnMinimaxClaim', 'btnMinimaxAccountRefresh',
+    'btnMinimaxLogClear', 'btnMSvcRefresh', 'btnMSvcInstall',
+    'btnMSvcUninstall', 'btnMSvcEnable', 'btnMSvcDisable', 'btnMSvcRun',
+    'btnMSvcStop',
+  ])
+    + '<div id="minimaxLog"></div><div id="minimaxLogAt"></div>'
+    + '<p id="msvcAlert" hidden></p><span id="msvcState"></span>'
+    + '<span id="msvcSummary"></span><div id="msvcTasks"></div>'
+    + '<p id="msvcLog"></p><div id="minimaxAccounts"></div>'
+    + '<div id="minimaxPanelAt"></div><div id="minimaxDays"></div>'
+    + '<div id="minimaxKv"></div>',
+  doubao: buttons([
+    'btnDoubaoRefresh', 'btnDoubaoCheckin', 'btnDoubaoImport', 'btnDoubaoAdd',
+    'btnDoubaoAccountsRefresh', 'btnDoubaoLogClear', 'btnDSvcRefresh',
+    'btnDSvcInstall', 'btnDSvcUninstall', 'btnDSvcEnable', 'btnDSvcDisable',
+    'btnDSvcRun', 'btnDSvcStop',
+  ])
+    + '<div id="doubaoLog"></div><div id="doubaoLogAt"></div>'
+    + '<p id="dsvcAlert" hidden></p><span id="dsvcState"></span>'
+    + '<span id="dsvcSummary"></span><div id="dsvcTasks"></div>'
+    + '<p id="dsvcLog"></p><div id="doubaoAccounts"></div>'
+    + '<div id="doubaoDetail"></div><div id="doubaoKv"></div>',
 };
 
 function camelData(name) {
@@ -345,7 +368,8 @@ function boot(options) {
     tab['data-page'] = page;
     const badge = makeElement('span');
     badge.className = 'side-badge' + (page === 'workbuddy-ai' ? ' ai'
-      : page === 'qoder' ? ' q' : page === 'trae' ? ' t' : '');
+      : page === 'qoder' ? ' q' : page === 'trae' ? ' t'
+        : page === 'minimax' ? ' m' : page === 'doubao' ? ' d' : '');
     badge.textContent = BADGE_LETTER[page];
     tab.appendChild(badge);
 
@@ -451,11 +475,17 @@ function boot(options) {
     ['div', 'qoderDot'], ['span', 'qoderSideHint'],
     ['div', 'traeDot'], ['span', 'traeSideHint'],
     ['div', 'wbaiDot'], ['span', 'wbaiSideHint'],
+    ['div', 'minimaxDot'], ['span', 'minimaxSideHint'],
+    ['div', 'doubaoDot'], ['span', 'doubaoSideHint'],
     ['form', 'traeAccountForm'], ['button', 'btnTraeAccountClose'],
     ['button', 'btnTraeAccountCancel'], ['dialog', 'traeAccountDialog'],
     ['form', 'traeSettingsForm'], ['button', 'btnTraeSettingsClose'],
     ['button', 'btnTraeSettingsCancel'], ['button', 'btnTraeFeishuClear'],
     ['dialog', 'traeSettingsDialog'],
+    ['form', 'doubaoAccountForm'], ['button', 'btnDoubaoAccountClose'],
+    ['button', 'btnDoubaoAccountCancel'], ['dialog', 'doubaoAccountDialog'],
+    ['input', 'doubaoCookie'], ['input', 'doubaoAccountName'],
+    ['input', 'doubaoSeed'],
   ].forEach(([tag, id]) => {
     if (!elements[id]) register(tag, id);
   });
@@ -532,6 +562,16 @@ function boot(options) {
     trae_refresh: never,
     trae_usage: never,
     trae_account_action: never,
+    minimax_monitor: never,
+    minimax_claim: never,
+    minimax_service_status: never,
+    minimax_service_action: never,
+    doubao_monitor: never,
+    doubao_claim: never,
+    doubao_import: never,
+    doubao_account_action: never,
+    doubao_service_status: never,
+    doubao_service_action: never,
     workbuddy_ai_monitor: never,
     workbuddy_ai_run: never,
     workbuddy_ai_account_action: never,
@@ -802,8 +842,12 @@ function testRightClickMinimizeConfirmAndDockOrder() {
   assert.deepStrictEqual(h.minis().map((m) => m.dataset.page),
     ['workbuddy-ai', 'qoder', 'trae']);
 
-  // 最小化最后一个可见页：全部隐藏，CURRENT_PAGE 置空
+  // 最小化当前 WorkBuddy 页后切到下一个可见页，再清掉其余页才是全部隐藏
   confirmMinimize(h, 'workbuddy');
+  assert.strictEqual(stateOf(h, 'CURRENT_PAGE'), 'minimax');
+  confirmMinimize(h, 'minimax');
+  assert.strictEqual(stateOf(h, 'CURRENT_PAGE'), 'doubao');
+  confirmMinimize(h, 'doubao');
   assert.deepStrictEqual(h.minis().map((m) => m.dataset.page), PAGES);
   assert.strictEqual(stateOf(h, 'CURRENT_PAGE'), '');
   PAGES.forEach((page) => {
@@ -1214,6 +1258,7 @@ async function testMinimizedPagesIgnoreBackgroundEvents() {
   const dotIds = [
     ['wbDot', 'wbSideHint'], ['qoderDot', 'qoderSideHint'],
     ['traeDot', 'traeSideHint'], ['wbaiDot', 'wbaiSideHint'],
+    ['minimaxDot', 'minimaxSideHint'], ['doubaoDot', 'doubaoSideHint'],
   ];
   const dots = {};
   dotIds.forEach(([dotId, hintId]) => {
@@ -1228,26 +1273,38 @@ async function testMinimizedPagesIgnoreBackgroundEvents() {
   h.context.appendQoderLog('SECRET-QODER', 'err');
   h.context.appendTraeLog('SECRET-TRAE', 'err');
   h.context.appendWbaiLog('SECRET-WBAI', 'err');
+  h.context.appendMinimaxLog('SECRET-MINIMAX', 'err');
+  h.context.appendDoubaoLog('SECRET-DOUBAO', 'err');
   h.context.renderQoder({ ok: false, error: 'STALE', log: { lines: ['STALEQ'] } });
   h.context.renderTrae({ ok: false, error: 'STALE', log: { lines: ['STALET'] } });
   h.context.renderWbai({ ok: false, error: 'STALE', log: { lines: ['STALEA'] } });
+  h.context.renderMinimax({ ok: false, error: 'STALE', log: { lines: ['STALEM'] } });
+  h.context.renderDoubao({ ok: false, error: 'STALE', log: { lines: ['STALED'] } });
   h.context.renderService({ supported: true, ok: true, installed: false, tasks: [] });
   h.context.renderQoderService({ supported: true, ok: true, installed: false, tasks: [] });
   h.context.renderTraeService({ supported: true, ok: true, installed: false, tasks: [] });
   h.context.renderWbaiService({ supported: true, ok: true, installed: false, tasks: [] });
+  h.context.renderMinimaxService({ supported: true, ok: true, installed: false, tasks: [] });
+  h.context.renderDoubaoService({ supported: true, ok: true, installed: false, tasks: [] });
   assert.strictEqual(stateOf(h, 'QODER_DATA'), null);
   assert.strictEqual(stateOf(h, 'TRAE_DATA'), null);
   assert.strictEqual(stateOf(h, 'WBAI_DATA'), null);
+  assert.strictEqual(stateOf(h, 'MINIMAX_DATA'), null);
+  assert.strictEqual(stateOf(h, 'DOUBAO_DATA'), null);
   assert.strictEqual(stateOf(h, 'SERVICE'), null);
   assert.strictEqual(stateOf(h, 'QODER_SERVICE'), null);
   assert.strictEqual(stateOf(h, 'TRAE_SERVICE'), null);
   assert.strictEqual(stateOf(h, 'WBAI_SERVICE'), null);
+  assert.strictEqual(stateOf(h, 'MINIMAX_SERVICE'), null);
+  assert.strictEqual(stateOf(h, 'DOUBAO_SERVICE'), null);
 
   // 后台推送事件同样隔离
   h.window.__onBackend('log', 'SECRET-BACKEND-LOG');
   h.window.__onBackend('qoder_log', 'SECRET-BACKEND-Q');
   h.window.__onBackend('trae_log', 'SECRET-BACKEND-T');
   h.window.__onBackend('wbai_log', 'SECRET-BACKEND-A');
+  h.window.__onBackend('minimax_log', 'SECRET-BACKEND-M');
+  h.window.__onBackend('doubao_log', 'SECRET-BACKEND-D');
   h.window.__onBackend('done', {
     action: 'status', exit: 0,
     payload: { result: 'OK', report: 'SECRET-DONE' },
@@ -1273,6 +1330,10 @@ async function testMinimizedPagesIgnoreBackgroundEvents() {
   assert.ok(!nodeText(h.el('traeLog')).includes('SECRET'));
   h.context.restorePage('workbuddy-ai');
   assert.ok(!nodeText(h.el('wbaiLog')).includes('SECRET'));
+  h.context.restorePage('minimax');
+  assert.ok(!nodeText(h.el('minimaxLog')).includes('SECRET'));
+  h.context.restorePage('doubao');
+  assert.ok(!nodeText(h.el('doubaoLog')).includes('SECRET'));
   h.context.restorePage('workbuddy');
   assert.ok(!nodeText(h.el('log')).includes('SECRET'));
 }
@@ -1423,18 +1484,18 @@ function testStaticAssetsForIconsAndDock() {
   assert.ok(/\.side-confirm-yes\s*\{/.test(css));
 
   const html = fs.readFileSync(INDEX, 'utf8');
-  assert.strictEqual((html.match(/右键最小化到侧边栏底部/g) || []).length, 4,
-    '四个导航项都应提示右键最小化');
-  assert.strictEqual((html.match(/class="side-item"/g) || []).length, 4,
-    '四个导航卡片都应有外层容器');
-  assert.strictEqual((html.match(/class="side-confirm"/g) || []).length, 4,
-    '四个导航卡片都应有独立二次确认条');
-  assert.strictEqual((html.match(/>是否最小化？</g) || []).length, 4);
-  assert.strictEqual((html.match(/side-confirm-yes" type="button">确认</g) || []).length, 4);
-  assert.strictEqual((html.match(/side-confirm-no" type="button">取消</g) || []).length, 4);
+  assert.strictEqual((html.match(/右键最小化到侧边栏底部/g) || []).length, 6,
+    '六个导航项都应提示右键最小化');
+  assert.strictEqual((html.match(/class="side-item"/g) || []).length, 6,
+    '六个导航卡片都应有外层容器');
+  assert.strictEqual((html.match(/class="side-confirm"/g) || []).length, 6,
+    '六个导航卡片都应有独立二次确认条');
+  assert.strictEqual((html.match(/>是否最小化？</g) || []).length, 6);
+  assert.strictEqual((html.match(/side-confirm-yes" type="button">确认</g) || []).length, 6);
+  assert.strictEqual((html.match(/side-confirm-no" type="button">取消</g) || []).length, 6);
   // 每个确认条里标题、确认、取消按从左到右 DOM 顺序排列且默认 hidden
   const panels = html.match(/<div class="side-confirm"[\s\S]*?<\/div>/g) || [];
-  assert.strictEqual(panels.length, 4, '应能解析出四个确认条');
+  assert.strictEqual(panels.length, 6, '应能解析出六个确认条');
   panels.forEach((panel) => {
     assert.ok(/\bhidden>/.test(panel), '确认条默认应隐藏');
     const titlePos = panel.indexOf('是否最小化？');

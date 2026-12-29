@@ -54,6 +54,12 @@ let TRAE_AT = 0;
 let WBAI_LOADED = false;
 let WBAI_LOADING = false;
 let WBAI_AT = 0;
+let MINIMAX_LOADED = false;
+let MINIMAX_LOADING = false;
+let MINIMAX_AT = 0;
+let DOUBAO_LOADED = false;
+let DOUBAO_LOADING = false;
+let DOUBAO_AT = 0;
 let PAGE_PREFETCH_STARTED = false;
 let WB_STATUS = null;
 let WB_DOCTOR = null;
@@ -64,19 +70,27 @@ let WB_LAST_EVENT = null;
  * 形状：{installed: true|false|null, running: true|false|null, path, source}。
  * null 表示探测不可用（非 Windows 或探测异常），此时只看登录态，
  * 不把「未知」当成「未安装」。 */
-const DESKTOP = { workbuddy: null, 'workbuddy-ai': null, qoder: null, trae: null };
+const DESKTOP = {
+  workbuddy: null, 'workbuddy-ai': null, qoder: null, trae: null,
+  minimax: null, doubao: null,
+};
 
 /* 侧边栏导航顺序、平台图标与最小化状态。
  * 图标由后端 bootstrap 的 desktop_icons 下发（PNG data URL），
  * 未安装或提取失败时为 null，继续显示字母徽章。 */
-const PAGE_ORDER = ['workbuddy', 'workbuddy-ai', 'qoder', 'trae'];
+const PAGE_ORDER = ['workbuddy', 'workbuddy-ai', 'qoder', 'trae', 'minimax', 'doubao'];
 const PAGE_META = {
   workbuddy: { pageId: 'page-workbuddy', label: 'WorkBuddy', badge: 'W' },
   'workbuddy-ai': { pageId: 'page-workbuddy-ai', label: 'WorkBuddy AI（国际）', badge: 'AI' },
   qoder: { pageId: 'page-qoder', label: 'Qoder CN', badge: 'Q' },
   trae: { pageId: 'page-trae', label: 'Trae', badge: 'T' },
+  minimax: { pageId: 'page-minimax', label: 'MiniMax Code', badge: 'M' },
+  doubao: { pageId: 'page-doubao', label: '豆包', badge: 'D' },
 };
-const DESKTOP_ICONS = { workbuddy: null, 'workbuddy-ai': null, qoder: null, trae: null };
+const DESKTOP_ICONS = {
+  workbuddy: null, 'workbuddy-ai': null, qoder: null, trae: null,
+  minimax: null, doubao: null,
+};
 const MIN_PAGES = {};
 // 右键导航卡片后进入待确认状态：只有点击卡片上的【确认】才真正最小化。
 let PENDING_MIN_PAGE = null;
@@ -84,12 +98,14 @@ let PENDING_MIN_PAGE = null;
 let PENDING_RESTORE_PAGE = null;
 const PAGE_SNAPSHOTS = {};
 const PAGE_BUILT = {};
-const PAGE_EPOCH = { workbuddy: 0, 'workbuddy-ai': 0, qoder: 0, trae: 0 };
+const PAGE_EPOCH = {
+  workbuddy: 0, 'workbuddy-ai': 0, qoder: 0, trae: 0, minimax: 0, doubao: 0,
+};
 let BOOT_INFO = null;
 
 function applyDesktopInfo(map) {
   if (!map || typeof map !== 'object') return;
-  ['workbuddy', 'workbuddy-ai', 'qoder', 'trae'].forEach((kind) => {
+  ['workbuddy', 'workbuddy-ai', 'qoder', 'trae', 'minimax', 'doubao'].forEach((kind) => {
     const item = map[kind];
     if (item && typeof item === 'object') DESKTOP[kind] = item;
   });
@@ -367,6 +383,8 @@ function bindPageFor(page) {
   else if (page === 'workbuddy-ai') bindWbaiPage();
   else if (page === 'qoder') bindQoderPage();
   else if (page === 'trae') bindTraePage();
+  else if (page === 'minimax') bindMinimaxPage();
+  else if (page === 'doubao') bindDoubaoPage();
 }
 
 function nextVisiblePage(from) {
@@ -516,11 +534,56 @@ function cleanupWbaiPage() {
   WBAI_AT = 0;
 }
 
+function cleanupMinimaxPage() {
+  PAGE_EPOCH.minimax += 1;
+  clearPageTimer(MINIMAX_SVC_TIMER);
+  MINIMAX_SVC_TIMER = null;
+  MINIMAX_SVC_SEQ += 1;
+  deleteSideAlert('msvcAlert');
+  MINIMAX_DATA = null;
+  MINIMAX_SERVICE = null;
+  MINIMAX_BUSY = false;
+  MINIMAX_PENDING = null;
+  MINIMAX_LAST_EVENT = null;
+  MINIMAX_SVC_BUSY = false;
+  MINIMAX_SVC_PENDING = null;
+  MINIMAX_SVC_REFRESHING = false;
+  MINIMAX_LOADED = false;
+  MINIMAX_LOADING = false;
+  MINIMAX_AT = 0;
+}
+
+function cleanupDoubaoPage() {
+  PAGE_EPOCH.doubao += 1;
+  clearPageTimer(DOUBAO_SVC_TIMER);
+  DOUBAO_SVC_TIMER = null;
+  DOUBAO_SVC_SEQ += 1;
+  deleteSideAlert('dsvcAlert');
+  DOUBAO_DATA = null;
+  DOUBAO_SERVICE = null;
+  DOUBAO_BUSY = false;
+  DOUBAO_PENDING = false;
+  DOUBAO_LAST_EVENT = null;
+  DOUBAO_EDIT_ID = null;
+  DOUBAO_ACCOUNT_PENDING = null;
+  DOUBAO_SVC_BUSY = false;
+  DOUBAO_SVC_PENDING = null;
+  DOUBAO_SVC_REFRESHING = false;
+  DOUBAO_LOADED = false;
+  DOUBAO_LOADING = false;
+  DOUBAO_AT = 0;
+  try {
+    closeDoubaoAccountDialog();
+  } catch (e) { /* 对话框可能已被用户关闭 */ }
+}
+
 function cleanupPage(page) {
   if (page === 'workbuddy') cleanupWorkbuddyPage();
   else if (page === 'workbuddy-ai') cleanupWbaiPage();
   else if (page === 'qoder') cleanupQoderPage();
   else if (page === 'trae') cleanupTraePage();
+  else if (page === 'minimax') cleanupMinimaxPage();
+  else if (page === 'doubao') cleanupDoubaoPage();
 }
 
 /** 右键侧边栏导航项：隐藏该页并释放页面 DOM / 定时器 / 页面状态。 */
@@ -585,6 +648,12 @@ function paintDesktopAbsent() {
   }
   if (desktopMissing('workbuddy-ai') && !WBAI_DATA) {
     wbaiSetDot('off', '本机未检测到 WorkBuddy AI 版桌面端', '未安装');
+  }
+  if (desktopMissing('minimax') && !MINIMAX_DATA) {
+    minimaxSetDot('off', '本机未检测到 MiniMax Code 桌面端', '未安装');
+  }
+  if (desktopMissing('doubao') && !DOUBAO_DATA) {
+    doubaoSetDot('off', '本机未检测到豆包桌面端', '未安装');
   }
 }
 
@@ -885,13 +954,15 @@ function statusSuccessText(credit) {
 function savedPage() {
   try {
     const saved = localStorage.getItem(PAGE_KEY);
-    if (saved === 'workbuddy-ai' || saved === 'qoder' || saved === 'trae') return saved;
+    if (saved === 'workbuddy-ai' || saved === 'qoder' || saved === 'trae'
+        || saved === 'minimax' || saved === 'doubao') return saved;
   } catch (e) { /* 忽略 */ }
   return 'workbuddy';
 }
 
 function setPage(page) {
-  let target = (page === 'workbuddy-ai' || page === 'qoder' || page === 'trae')
+  let target = (page === 'workbuddy-ai' || page === 'qoder' || page === 'trae'
+      || page === 'minimax' || page === 'doubao')
     ? page : 'workbuddy';
   if (pageMinimized(target)) {
     const next = nextVisiblePage(target);
@@ -914,14 +985,20 @@ function setPage(page) {
   const wbai = $('page-workbuddy-ai');
   const qoder = $('page-qoder');
   const trae = $('page-trae');
+  const minimax = $('page-minimax');
+  const doubao = $('page-doubao');
   if (wb) wb.hidden = CURRENT_PAGE !== 'workbuddy';
   if (wbai) wbai.hidden = CURRENT_PAGE !== 'workbuddy-ai';
   if (qoder) qoder.hidden = CURRENT_PAGE !== 'qoder';
   if (trae) trae.hidden = CURRENT_PAGE !== 'trae';
+  if (minimax) minimax.hidden = CURRENT_PAGE !== 'minimax';
+  if (doubao) doubao.hidden = CURRENT_PAGE !== 'doubao';
   try { localStorage.setItem(PAGE_KEY, CURRENT_PAGE); } catch (e) { /* 忽略 */ }
   if (CURRENT_PAGE === 'workbuddy-ai') ensureWbai();
   else if (CURRENT_PAGE === 'qoder') ensureQoder();
   else if (CURRENT_PAGE === 'trae') ensureTrae();
+  else if (CURRENT_PAGE === 'minimax') ensureMinimax();
+  else if (CURRENT_PAGE === 'doubao') ensureDoubao();
   else lazyKick();   // 切回监控页时，未加载区块按新的可见性重新判定
 }
 
@@ -959,6 +1036,28 @@ function ensureWbai() {
   const job = refreshWbai(WBAI_LOADED);
   refreshWbaiService(true);
   scheduleWbaiServicePoll();
+  return job;
+}
+
+/** 确保 MiniMax 数据已加载；已加载但过期时静默补拉，不阻塞切页。 */
+function ensureMinimax() {
+  if (pageMinimized('minimax')) return Promise.resolve();
+  if (MINIMAX_LOADING) return Promise.resolve();
+  if (MINIMAX_LOADED && !pageDataStale(MINIMAX_AT)) return Promise.resolve();
+  const job = refreshMinimax(MINIMAX_LOADED);
+  refreshMinimaxService(true);
+  scheduleMinimaxServicePoll();
+  return job;
+}
+
+/** 确保豆包数据已加载；已加载但过期时静默补拉，不阻塞切页。 */
+function ensureDoubao() {
+  if (pageMinimized('doubao')) return Promise.resolve();
+  if (DOUBAO_LOADING) return Promise.resolve();
+  if (DOUBAO_LOADED && !pageDataStale(DOUBAO_AT)) return Promise.resolve();
+  const job = refreshDoubao(DOUBAO_LOADED);
+  refreshDoubaoService(true);
+  scheduleDoubaoServicePoll();
   return job;
 }
 
@@ -2290,6 +2389,18 @@ window.__onBackend = function (kind, data) {
   } else if (kind === 'wbai_done') {
     onWbaiDone(data);
 
+  } else if (kind === 'minimax_log') {
+    appendMinimaxLog(data);
+
+  } else if (kind === 'minimax_done') {
+    onMinimaxDone(data);
+
+  } else if (kind === 'doubao_log') {
+    appendDoubaoLog(data);
+
+  } else if (kind === 'doubao_done') {
+    onDoubaoDone(data);
+
   } else if (kind === 'service_alert') {
     // 恢复流程（重新导入 / 重试）的进度：写进对应模块的日志，并刷新提示。
     const alertKind = data && data.kind;
@@ -2699,7 +2810,7 @@ const SERVICE_HINT = {
     + '确认 Windows PowerShell 未被移除。',
   'timeout': 'PowerShell 操作超时。请稍后重试；反复超时请检查安全软件是否拖慢系统。',
   'target-missing': '找不到任务要运行的程序。请确认控制台 exe 与 signin.py / '
-    + 'qoder_signin.py / trae_signin.py 在同一目录。',
+    + 'qoder_signin.py / trae_signin.py / minimax_signin.py / doubao_signin.py 在同一目录。',
   'verify-failed': '任务写入后回读失败。请到「任务计划程序」确认同名任务是否被占用。',
   'ps-failed': 'PowerShell 执行失败。请展开「技术详情」查看原始报错后重试。',
   'file-missing': '缺少脚本文件。请把对应的 signin 脚本与控制台 exe 放在同一目录。',
@@ -2737,9 +2848,19 @@ const TASK_ALERT_TARGETS = {
     log: (text) => appendWbaiLog(text, 'err'),
     dot: () => wbaiSetDot('err', '计划任务执行失败，详见日志'),
   },
+  minimax: {
+    el: 'msvcAlert',
+    log: (text) => appendMinimaxLog(text, 'err'),
+    dot: () => minimaxSetDot('err', '计划任务执行失败，详见日志'),
+  },
+  doubao: {
+    el: 'dsvcAlert',
+    log: (text) => appendDoubaoLog(text, 'err'),
+    dot: () => doubaoSetDot('err', '计划任务执行失败，详见日志'),
+  },
 };
 const ALERT_EL_KIND = { svcAlert: 'workbuddy', qsvcAlert: 'qoder', tsvcAlert: 'trae',
-  wbaiSvcAlert: 'workbuddy-ai' };
+  wbaiSvcAlert: 'workbuddy-ai', msvcAlert: 'minimax', dsvcAlert: 'doubao' };
 const ANNOUNCED_ALERTS = new Set();
 
 function taskAlertInfo(kind, item) {
@@ -7129,6 +7250,2199 @@ function scheduleWbaiServicePoll() {
   }, delay);
 }
 
+/* ---------- MiniMax Code 监控 ---------- */
+
+const MINIMAX_RESULT_LABEL = {
+  OK: '已登录',
+  ALREADY: '今日已签到',
+  CLAIMED: '签到成功',
+  DRY_RUN: '仅预览',
+  NO_AUTH: '未登录',
+  AUTH_ERROR: '登录态异常',
+  AUTH_REJECTED: '需重新登录',
+  AUTH_REQUIRED: '需重新登录',
+  AUTH_READONLY_EXPIRED: '登录态过期',
+  FORBIDDEN: '无资格',
+  NETWORK: '网络异常',
+  TIMEOUT: '请求超时',
+  FAILED: '签到失败',
+  ERROR: '查询失败',
+};
+
+const MINIMAX_FAIL_RESULTS = [
+  'AUTH_REJECTED', 'AUTH_REQUIRED', 'AUTH_READONLY_EXPIRED', 'FORBIDDEN',
+  'NETWORK', 'TIMEOUT', 'ERROR', 'AUTH_ERROR', 'FAILED',
+];
+
+const MINIMAX_SVC_BUTTONS = {
+  install: 'btnMSvcInstall',
+  uninstall: 'btnMSvcUninstall',
+  enable: 'btnMSvcEnable',
+  disable: 'btnMSvcDisable',
+  run: 'btnMSvcRun',
+  stop: 'btnMSvcStop',
+};
+
+const MINIMAX_SVC_ACTION_LABEL = {
+  install: '安装 / 修复',
+  uninstall: '卸载',
+  enable: '启用',
+  disable: '停用',
+  run: '立即运行',
+  stop: '停止',
+};
+
+const MINIMAX_SVC_CONFIRM = { install: true, uninstall: true };
+
+let MINIMAX_DATA = null;
+let MINIMAX_SERVICE = null;
+let MINIMAX_BUSY = false;
+let MINIMAX_PENDING = null;
+let MINIMAX_LAST_EVENT = null;
+let MINIMAX_SVC_BUSY = false;
+let MINIMAX_SVC_PENDING = null;
+let MINIMAX_SVC_REFRESHING = false;
+let MINIMAX_SVC_TIMER = null;
+let MINIMAX_SVC_SEQ = 0;
+
+function minimaxNum(value) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function minimaxFmt(value) {
+  const n = minimaxNum(value);
+  return n === null ? '—' : n.toLocaleString('zh-CN');
+}
+
+function minimaxSetDot(kind, detail, text) {
+  return paintSideEvent('minimaxDot', 'minimaxSideHint',
+    { kind, title: detail, text });
+}
+
+function minimaxTodayLabel(value) {
+  if (!value) return '—';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return String(value);
+  return d.toLocaleString('zh-CN', { hour12: false });
+}
+
+function minimaxPanelToday(panel) {
+  if (!panel) return null;
+  if (panel.today && typeof panel.today === 'object') return panel.today;
+  const days = Array.isArray(panel.days) ? panel.days : [];
+  return days.find((day) => day && day.isToday) || null;
+}
+
+function minimaxTodayPoints(panel) {
+  const today = minimaxPanelToday(panel);
+  if (!today) return null;
+  return (Number(today.points) || 0) + (Number(today.bonusPoints) || 0);
+}
+
+function minimaxClaimed(status) {
+  const today = minimaxPanelToday(status && status.panel);
+  return !!(today && Number(today.status) === 3);
+}
+
+function minimaxClaimable(status) {
+  const panel = status && status.panel;
+  if (!panel) return false;
+  return !!panel.claimable;
+}
+
+function minimaxCredits(status) {
+  const credits = status && status.credits;
+  return credits && typeof credits === 'object' ? credits : null;
+}
+
+function minimaxSourceText(source) {
+  if (source === 'env') return '环境变量 MINIMAX_TOKEN';
+  if (source === 'client') return 'MiniMax Code 桌面端登录态';
+  if (source === 'legacy' || /legacy|appdata|leveldb|config/i.test(String(source || ''))) {
+    return '旧版 MiniMax 登录态';
+  }
+  if (!source) return '—';
+  return String(source);
+}
+
+/** 侧边栏 MiniMax 最新事件：图形和文字来自同一份查询 / 领取结论。 */
+function minimaxSideEvent(data) {
+  const info = data || MINIMAX_DATA || {};
+  const status = info.status || null;
+  const doctor = info.doctor || null;
+  const envToken = !!(doctor && doctor.token_source === 'env');
+  if (desktopMissing('minimax') && !envToken) {
+    return { kind: 'off', text: '未安装',
+             title: '本机未检测到 MiniMax Code 桌面端' };
+  }
+  if (!data && !MINIMAX_DATA) {
+    return { kind: 'busy', text: '正在检测…',
+             title: '尚未检测 MiniMax Code 登录态' };
+  }
+  if (info.ok === false) {
+    return { kind: 'exception', title: info.error || 'MiniMax 监控不可用' };
+  }
+  if (info.busy || MINIMAX_BUSY) {
+    return { kind: 'busy', text: '正在领取…', title: 'MiniMax 签到正在执行' };
+  }
+
+  const result = String((status && status.result) || '').toUpperCase();
+  const doctorResult = String((doctor && doctor.result) || '').toUpperCase();
+  if (result === 'NO_AUTH' || (!status && doctorResult === 'NO_AUTH')) {
+    return { kind: 'warn', text: '未登录',
+             title: (status && status.report) || (doctor && doctor.report)
+               || '尚未登录 MiniMax Code' };
+  }
+  if (MINIMAX_FAIL_RESULTS.indexOf(result) >= 0) {
+    return { kind: 'err', text: '签到失败，查看日志原因。',
+             title: (status && status.report) || result };
+  }
+  if (result === 'DRY_RUN') {
+    return { kind: 'warn', text: (status && status.report) || '仅预览',
+             title: (status && status.report) || '仅预览' };
+  }
+
+  const panel = status && status.panel;
+  if (status && panel) {
+    if (minimaxClaimed(status)) {
+      return {
+        kind: 'ok',
+        text: statusSuccessText(minimaxTodayPoints(panel)),
+        title: status.report || status.description || 'MiniMax 今日已签到',
+      };
+    }
+    if (MINIMAX_LAST_EVENT && isToday(MINIMAX_LAST_EVENT.at)) {
+      if (MINIMAX_LAST_EVENT.kind === 'err'
+          || MINIMAX_LAST_EVENT.kind === 'exception'
+          || MINIMAX_LAST_EVENT.kind === 'ok') {
+        return MINIMAX_LAST_EVENT;
+      }
+    }
+    const today = minimaxPanelToday(panel);
+    if (minimaxClaimable(status)) {
+      return {
+        kind: 'warn',
+        text: '今日尚未领取，点击签到领取积分。',
+        title: status.report || status.description || '今日可领取签到积分',
+      };
+    }
+    if (today) {
+      return {
+        kind: 'warn',
+        text: '今日暂不可领取。',
+        title: status.report || status.description || '签到面板显示今日不可领取',
+      };
+    }
+    return { kind: 'exception',
+             title: status.report || status.description || '签到面板缺少今日记录' };
+  }
+
+  if (MINIMAX_LAST_EVENT && isToday(MINIMAX_LAST_EVENT.at)) {
+    if (MINIMAX_LAST_EVENT.kind === 'err'
+        || MINIMAX_LAST_EVENT.kind === 'exception'
+        || MINIMAX_LAST_EVENT.kind === 'ok') {
+      return MINIMAX_LAST_EVENT;
+    }
+  }
+  if (doctor) {
+    if (doctorResult === 'AUTH_REJECTED' || doctorResult === 'AUTH_REQUIRED') {
+      return { kind: 'err', text: '签到失败，查看日志原因。',
+               title: doctor.report || 'MiniMax Code 登录态已失效' };
+    }
+    if (doctorResult === 'AUTH_ERROR' || doctorResult === 'ERROR') {
+      return { kind: 'exception', title: doctor.report || doctorResult };
+    }
+    if (doctorResult === 'OK') {
+      return { kind: 'warn', text: '已登录，尚未签到。',
+               title: doctor.report || 'MiniMax Code 登录态可读' };
+    }
+    return { kind: 'exception',
+             title: doctor.report || ('未识别的登录状态：' + doctorResult) };
+  }
+  return { kind: 'exception', title: 'MiniMax 状态不可用' };
+}
+
+function minimaxSideState() {
+  if (pageMinimized('minimax')) return;
+  const event = minimaxSideEvent();
+  minimaxSetDot(event.kind, event.title, event.text);
+}
+
+/** 记录 MiniMax 本次领取结果；当天有效。 */
+function recordMinimaxOutcome(payload, exit, error) {
+  const p = payload && typeof payload === 'object' ? payload : {};
+  const result = String(p.result || '').toUpperCase();
+  const report = p.report || p.error || error || result;
+  const at = Date.now();
+  if (result === 'NO_AUTH') {
+    MINIMAX_LAST_EVENT = { kind: 'warn', text: '未登录', title: report, at };
+  } else if (result === 'CLAIMED' || result === 'ALREADY') {
+    MINIMAX_LAST_EVENT = {
+      kind: 'ok', text: statusSuccessText(p.points), title: report, at,
+    };
+  } else if (result === 'DRY_RUN') {
+    MINIMAX_LAST_EVENT = { kind: 'warn', text: '仅预览，未真实领取。', title: report, at };
+  } else if (MINIMAX_FAIL_RESULTS.indexOf(result) >= 0 || exit !== 0) {
+    MINIMAX_LAST_EVENT = {
+      kind: 'err', text: '签到失败，查看日志原因。', title: report, at,
+    };
+  } else if (result) {
+    MINIMAX_LAST_EVENT = { kind: 'exception', title: report || result, at };
+  } else {
+    MINIMAX_LAST_EVENT = null;
+  }
+}
+
+function setMinimaxDd(index, value, title) {
+  const dds = $('minimaxKv') ? $('minimaxKv').querySelectorAll('dd') : [];
+  const dd = dds[index];
+  if (!dd) return;
+  dd.textContent = value == null || value === '' ? '—' : String(value);
+  dd.title = title || '';
+}
+
+function renderMinimaxCards(status, doctor) {
+  if (pageMinimized('minimax')) return;
+  const panel = status && status.panel;
+  const today = minimaxPanelToday(panel);
+  const credits = minimaxCredits(status);
+  const result = String((status && status.result) || '').toUpperCase();
+  const doctorResult = String((doctor && doctor.result) || '').toUpperCase();
+
+  let stateText = '—';
+  let stateHint = '等待查询';
+  if (status) {
+    if (result === 'NO_AUTH') {
+      stateText = '未登录';
+    } else if (result === 'OK' && panel) {
+      if (minimaxClaimed(status)) stateText = '今日已签到';
+      else if (minimaxClaimable(status)) stateText = '可领取';
+      else if (today) stateText = '暂不可领取';
+      else stateText = '面板异常';
+    } else {
+      stateText = MINIMAX_RESULT_LABEL[result] || result || '异常';
+    }
+    stateHint = status.report || status.description || status.error || '';
+  } else if (doctor) {
+    stateText = doctorResult === 'OK' ? '未签到' : (MINIMAX_RESULT_LABEL[doctorResult] || doctorResult || '—');
+    stateHint = doctor.report || '';
+  }
+  setCard('mState', 'mStateHint', stateText, stateHint);
+
+  if (today) {
+    const points = minimaxTodayPoints(panel);
+    setCard('mToday', 'mTodayHint', points == null ? '—' : points,
+      '第 ' + (today.dayNo || '?') + ' 天'
+        + (today.bonusPoints ? ' · 含奖励 ' + today.bonusPoints + ' 分' : ''));
+  } else {
+    setCard('mToday', 'mTodayHint', '—',
+      status ? '签到面板没有今日记录' : '等待查询');
+  }
+
+  if (credits) {
+    const parts = [];
+    if (credits.todayCount != null) parts.push('今日入账 ' + credits.todayCount + ' 笔');
+    if (credits.count != null) parts.push('账本 ' + credits.count + ' 条');
+    setCard('mCredits', 'mCreditsHint', minimaxFmt(credits.remaining),
+      parts.join(' · ') || '积分账本');
+  } else if (panel) {
+    const claimedDays = Number(panel.claimedDays) || 0;
+    setCard('mCredits', 'mCreditsHint', minimaxFmt(panel.totalPoints),
+      '本周期已签 ' + claimedDays + ' 天');
+  } else {
+    setCard('mCredits', 'mCreditsHint', '—',
+      status ? '积分账本不可用' : '等待查询');
+  }
+
+  const source = (status && status.source) || (doctor && doctor.token_source);
+  const region = (status && status.region) || (doctor && doctor.region) || '';
+  const buildEnv = (status && status.build_env) || (doctor && doctor.build_env) || '';
+  const format = doctor && doctor.credential_format;
+  const expires = (doctor && doctor.token_expires_at)
+    || (status && status.token_expires_at) || '';
+  const credentialPath = (doctor && doctor.credential_path)
+    || (doctor && doctor.looked_in && doctor.looked_in[0]) || '';
+  setMinimaxDd(0, minimaxSourceText(source), (doctor && doctor.token_source) || source || '');
+  setMinimaxDd(1, [region, buildEnv].filter(Boolean).join(' / ') || '—');
+  setMinimaxDd(2, format === 'oauth' ? 'OAuth 凭据'
+    : (format === 'legacy-jwt' ? '旧版 JWT' : (format || '—')));
+  setMinimaxDd(3, expires || '—');
+  setMinimaxDd(4, credentialPath || '—', credentialPath);
+  setMinimaxDd(5, MINIMAX_DATA && MINIMAX_DATA.at ? MINIMAX_DATA.at : '—');
+}
+
+function renderMinimaxAccount(status, doctor) {
+  if (pageMinimized('minimax')) return;
+  const box = $('minimaxAccounts');
+  if (!box) return;
+  const at = $('minimaxAccountAt');
+  box.innerHTML = '';
+
+  if (!status && !doctor) {
+    traeEmpty(box, MINIMAX_DATA && MINIMAX_DATA.error
+      ? 'MiniMax 账号不可用：' + MINIMAX_DATA.error
+      : '尚未读取到 MiniMax Code 登录态，可点击「刷新监控」重试');
+    if (at) at.textContent = '尚未刷新';
+    return;
+  }
+
+  const envToken = !!(doctor && doctor.token_source === 'env');
+  const source = (status && status.source) || (doctor && doctor.token_source) || '';
+  const display = envToken ? 'MiniMax Code 环境变量' : 'MiniMax Code';
+  const subParts = [];
+  const region = (status && status.region) || (doctor && doctor.region) || '';
+  const buildEnv = (status && status.build_env) || (doctor && doctor.build_env) || '';
+  if (region) subParts.push(String(region).toUpperCase());
+  if (buildEnv) subParts.push(String(buildEnv));
+  if (doctor && doctor.user_id) subParts.push('UID ' + doctor.user_id);
+  if (envToken) subParts.push('MINIMAX_TOKEN');
+  else if (source === 'client') subParts.push('桌面端 OAuth');
+  else if (source) subParts.push(minimaxSourceText(source));
+
+  let stateText = '待检测';
+  let stateKind = 'warn';
+  const doctorResult = String((doctor && doctor.result) || '').toUpperCase();
+  const statusResult = String((status && status.result) || '').toUpperCase();
+  if (doctor) {
+    if (doctorResult === 'OK') {
+      stateText = '已登录';
+      stateKind = 'ok';
+    } else if (doctorResult === 'NO_AUTH') {
+      stateText = '未登录';
+    } else if (doctorResult === 'AUTH_REJECTED' || doctorResult === 'AUTH_REQUIRED') {
+      stateText = '需重新登录';
+      stateKind = 'err';
+    } else {
+      stateText = MINIMAX_RESULT_LABEL[doctorResult] || doctorResult || '登录态异常';
+      stateKind = 'err';
+    }
+  } else if (statusResult === 'OK') {
+    stateText = '已登录';
+    stateKind = 'ok';
+  }
+  if (MINIMAX_FAIL_RESULTS.indexOf(statusResult) >= 0) {
+    stateText = MINIMAX_RESULT_LABEL[statusResult] || statusResult;
+    stateKind = 'err';
+  }
+
+  const card = document.createElement('article');
+  card.className = 'account-card' + (stateKind === 'ok' ? ' active' : '');
+
+  const head = document.createElement('div');
+  head.className = 'ta-head';
+  const identity = document.createElement('div');
+  identity.className = 'ta-identity';
+  const name = document.createElement('div');
+  name.className = 'ta-name';
+  name.textContent = display;
+  name.title = display;
+  const sub = document.createElement('div');
+  sub.className = 'ta-sub';
+  sub.textContent = subParts.join(' · ') || 'MiniMax Code 本机账号';
+  sub.title = sub.textContent;
+  identity.append(name, sub);
+  head.append(accountAvatarElement(null, display), identity,
+    accountStateElement(stateText, stateKind, (doctor && doctor.report) || ''));
+  card.appendChild(head);
+
+  const badges = document.createElement('div');
+  badges.className = 'ta-badges';
+  if (region) {
+    badges.appendChild(traeBadge(String(region).toUpperCase() === 'CN' ? '国内' : '国际',
+      String(region).toUpperCase() === 'CN' ? 'region-cn' : 'region-intl'));
+  }
+  if (envToken) badges.appendChild(traeBadge('环境变量', 'warn'));
+  badges.appendChild(traeBadge(
+    doctor && doctor.credential_format === 'legacy-jwt' ? '旧版 JWT' : 'OAuth',
+    doctor && doctor.credential_format === 'legacy-jwt' ? 'warn' : 'member'));
+  if (doctor && doctor.has_refresh_token) badges.appendChild(traeBadge('可自动续期', 'student'));
+  card.appendChild(badges);
+
+  const panel = status && status.panel;
+  const today = minimaxPanelToday(panel);
+  const credits = minimaxCredits(status);
+  const metrics = document.createElement('div');
+  metrics.className = 'ta-metrics';
+  const todayText = status && panel
+    ? (minimaxClaimed(status) ? '已签到'
+      : (minimaxClaimable(status) ? '可领取' : (today ? '不可领取' : '—')))
+    : '—';
+  metrics.appendChild(accountMetricElement('今日状态', todayText,
+    (status && (status.report || status.description)) || '尚未查询签到面板'));
+  metrics.appendChild(accountMetricElement('可用积分',
+    credits ? minimaxFmt(credits.remaining) : '—',
+    credits ? '积分账本' : '积分账本不可用'));
+  metrics.appendChild(accountMetricElement('令牌到期',
+    expiresDate(doctor && doctor.token_expires_at) || expiresDate(status && status.token_expires_at) || '未记录',
+    (doctor && doctor.token_expires_at) || (status && status.token_expires_at) || '未读取到令牌到期时间',
+    'narrow'));
+  card.appendChild(metrics);
+
+  const meta = document.createElement('div');
+  meta.className = 'ta-meta';
+  const metaSource = minimaxSourceText(source);
+  meta.textContent = '来源 ' + metaSource
+    + (MINIMAX_DATA && MINIMAX_DATA.at ? ' · 最近检测 ' + MINIMAX_DATA.at : '');
+  meta.title = (doctor && doctor.credential_path) || metaSource;
+  card.appendChild(meta);
+
+  const actions = document.createElement('div');
+  actions.className = 'ta-actions';
+  const checked = minimaxClaimed(status)
+    || !!(MINIMAX_LAST_EVENT && MINIMAX_LAST_EVENT.kind === 'ok'
+          && isToday(MINIMAX_LAST_EVENT.at));
+  actions.appendChild(accountActionButton(checked ? '已签到' : '签到',
+    checked ? '今日已签到，无需重复领取'
+      : '领取今日 MiniMax 积分（真实写操作，需二次确认）',
+    minimaxClaim, '', MINIMAX_BUSY || checked));
+  actions.appendChild(accountActionButton('刷新', '重新查询 MiniMax 登录态与签到面板',
+    () => refreshMinimax(false), '', MINIMAX_BUSY));
+  card.appendChild(actions);
+
+  box.appendChild(card);
+  if (at) at.textContent = MINIMAX_DATA && MINIMAX_DATA.at
+    ? '最近检测 ' + MINIMAX_DATA.at : '尚未刷新';
+}
+
+function expiresDate(value) {
+  if (!value) return '';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return String(value).split(' ')[0];
+  return d.toLocaleDateString('zh-CN');
+}
+
+function minimaxDayTag(day) {
+  if (!day) return ['未知', 'locked'];
+  if (day.status === 3) return ['已领取', 'claimed'];
+  if (day.status === 2) return ['可领取', 'buddy'];
+  if (day.status === 1) return ['未开始', 'locked'];
+  return ['不可用', 'locked'];
+}
+
+function renderMinimaxDays(status) {
+  if (pageMinimized('minimax')) return;
+  const box = $('minimaxDays');
+  if (!box) return;
+  const at = $('minimaxPanelAt');
+  const panel = status && status.panel;
+  const days = panel && Array.isArray(panel.days) ? panel.days : [];
+  box.innerHTML = '';
+  if (!days.length) {
+    traeEmpty(box, status && status.panel
+      ? '签到面板里没有日期记录'
+      : '当前没有签到面板数据（可能未登录或查询失败）');
+    if (at) at.textContent = status && status.day ? status.day : '尚未查询';
+    return;
+  }
+  days.forEach((day) => {
+    const el = document.createElement('div');
+    el.className = 'qcamp' + (day.status === 3 ? ' claimed' : '');
+    const top = document.createElement('div');
+    top.className = 'qcamp-top';
+    const key = document.createElement('span');
+    key.className = 'qcamp-key';
+    key.textContent = '第 ' + (day.dayNo || '?') + ' 天' + (day.isToday ? ' · 今天' : '');
+    const reward = document.createElement('span');
+    reward.className = 'qcamp-reward';
+    const base = Number(day.points) || 0;
+    const bonus = Number(day.bonusPoints) || 0;
+    reward.textContent = '+' + base + (bonus ? ' + ' + bonus : '') + ' 分';
+    top.append(key, reward);
+    el.appendChild(top);
+
+    const tagRow = document.createElement('div');
+    tagRow.className = 'task-top';
+    const tagInfo = minimaxDayTag(day);
+    const tag = document.createElement('span');
+    tag.className = 'tag ' + tagInfo[1];
+    tag.textContent = tagInfo[0];
+    tagRow.appendChild(tag);
+    el.appendChild(tagRow);
+
+    const meta = document.createElement('p');
+    meta.className = 'qcamp-meta';
+    meta.textContent = (status && status.time_zone) || 'Asia/Shanghai';
+    el.appendChild(meta);
+    box.appendChild(el);
+  });
+  if (at) at.textContent = (status && status.report) || status.day || '已同步';
+}
+
+function appendMinimaxLog(text, kind) {
+  if (pageMinimized('minimax')) return;
+  const box = $('minimaxLog');
+  if (!box) return;
+  kind = kind || classify(text);
+  const spec = LOG_KINDS[kind] || LOG_KINDS.info;
+  const row = document.createElement('div');
+  row.className = 'line t-' + kind;
+  const ico = document.createElement('span');
+  ico.className = 'ico';
+  ico.textContent = spec.ico;
+  const txt = document.createElement('span');
+  txt.className = 'txt';
+  txt.textContent = text;
+  row.append(ico, txt);
+  box.appendChild(row);
+  while (box.childElementCount > 400) box.removeChild(box.firstChild);
+  box.scrollTop = box.scrollHeight;
+}
+
+function renderMinimaxLog(log) {
+  if (pageMinimized('minimax')) return;
+  const box = $('minimaxLog');
+  if (!box) return;
+  box.innerHTML = '';
+  ((log && log.lines) || []).forEach((line) => appendMinimaxLog(line));
+  const at = $('minimaxLogAt');
+  if (at) at.textContent = log && log.at ? '最近写入 ' + log.at : '尚无日志';
+}
+
+function renderMinimax(data) {
+  if (pageMinimized('minimax')) return;
+  MINIMAX_DATA = data || {};
+  applyDesktopInfo({ minimax: MINIMAX_DATA.desktop });
+  const ok = MINIMAX_DATA.ok !== false;
+  const status = MINIMAX_DATA.status || null;
+  const doctor = MINIMAX_DATA.doctor || null;
+  if (!ok) {
+    setCard('mState', 'mStateHint', '不可用',
+      MINIMAX_DATA.error || '请检查 minimax_signin.py 是否存在');
+    setCard('mToday', 'mTodayHint', '—', '无法读取');
+    setCard('mCredits', 'mCreditsHint', '—', '无法读取');
+    renderMinimaxAccount(null, null);
+    renderMinimaxDays(null);
+    renderMinimaxLog(MINIMAX_DATA.log);
+    const event = minimaxSideEvent(MINIMAX_DATA);
+    minimaxSetDot(event.kind, event.title, event.text);
+    setMinimaxAvailability(false);
+    if (!MINIMAX_DATA.busy) {
+      appendMinimaxLog('MiniMax 监控不可用：' + (MINIMAX_DATA.error || '未知错误'), 'err');
+    }
+    return;
+  }
+  renderMinimaxCards(status, doctor);
+  renderMinimaxAccount(status, doctor);
+  renderMinimaxDays(status);
+  renderMinimaxLog(MINIMAX_DATA.log);
+  const hint = $('minimaxHint');
+  if (hint) {
+    hint.textContent = '刷新监控只读；领取按钮会真实调用 MiniMax 接口，并用积分账本复核是否入账。'
+      + (status && status.time_zone ? ' 时区：' + status.time_zone : '');
+    hint.title = MINIMAX_DATA.path ? '脚本路径：' + MINIMAX_DATA.path : '';
+  }
+  setMinimaxAvailability(true);
+  if (MINIMAX_DATA.busy) {
+    MINIMAX_BUSY = true;
+    setMinimaxClaimBusy(true);
+  } else if (MINIMAX_BUSY) {
+    setMinimaxClaimBusy(false);
+  }
+  minimaxSideState();
+  if (MINIMAX_DATA.errors && MINIMAX_DATA.errors.length) {
+    MINIMAX_DATA.errors.forEach((line) => appendMinimaxLog(line, 'warn'));
+  }
+}
+
+function refreshMinimax(silent) {
+  if (pageMinimized('minimax') || MINIMAX_LOADING) return Promise.resolve();
+  MINIMAX_LOADING = true;
+  const epoch = PAGE_EPOCH.minimax;
+  const btns = [$('btnMinimaxRefresh'), $('btnMinimaxAccountRefresh')];
+  btns.forEach((b) => { if (b) b.disabled = true; });
+  if (!MINIMAX_DATA) {
+    minimaxSetDot('busy', '正在检测 MiniMax Code 登录态并同步签到面板', '正在检测…');
+  }
+  if (!silent) appendMinimaxLog('正在读取 MiniMax Code 登录态、签到面板与积分账本…', 'meta');
+  return call('minimax_monitor')
+    .then((data) => {
+      if (epoch !== PAGE_EPOCH.minimax || pageMinimized('minimax')) return;
+      MINIMAX_LOADED = true;
+      MINIMAX_AT = Date.now();
+      renderMinimax(data);
+    })
+    .catch((e) => {
+      if (epoch !== PAGE_EPOCH.minimax || pageMinimized('minimax')) return;
+      MINIMAX_LOADED = true;
+      MINIMAX_AT = Date.now();
+      renderMinimax({ ok: false, error: String(e), log: null });
+      appendMinimaxLog('刷新 MiniMax 监控失败：' + e, 'err');
+    })
+    .finally(() => {
+      if (epoch !== PAGE_EPOCH.minimax) return;
+      MINIMAX_LOADING = false;
+      btns.forEach((b) => { if (b) b.disabled = false; });
+    });
+}
+
+function minimaxResetClaim() {
+  if (!MINIMAX_PENDING) return;
+  const { btn, label } = MINIMAX_PENDING;
+  if (btn) {
+    btn.classList.remove('confirm');
+    btn.textContent = label;
+  }
+  MINIMAX_PENDING = null;
+}
+
+function setMinimaxAvailability(on) {
+  if (pageMinimized('minimax')) return;
+  const claim = $('btnMinimaxClaim');
+  if (claim) claim.disabled = !on;
+  if (typeof document.querySelectorAll === 'function') {
+    document.querySelectorAll('#minimaxAccounts .mini-btn').forEach((b) => {
+      b.disabled = !on || b.textContent === '已签到';
+    });
+  }
+}
+
+function setMinimaxClaimBusy(on) {
+  if (pageMinimized('minimax')) return;
+  MINIMAX_BUSY = !!on;
+  const available = !(MINIMAX_DATA && MINIMAX_DATA.ok === false);
+  const top = $('btnMinimaxClaim');
+  if (top) top.disabled = !!on || !available;
+  const refresh = $('btnMinimaxRefresh');
+  if (refresh) refresh.disabled = !!on;
+  if (typeof document.querySelectorAll === 'function') {
+    document.querySelectorAll('#minimaxAccounts .mini-btn').forEach((b) => {
+      if (b.textContent === '签到' || b.textContent === '已签到') {
+        b.disabled = !!on || !available || b.textContent === '已签到';
+      } else {
+        b.disabled = !!on || !available;
+      }
+    });
+  }
+  if (on) minimaxSetDot('busy', 'MiniMax 签到正在执行', '正在领取…');
+  else minimaxSideState();
+}
+
+function minimaxClaim(eventOrBtn) {
+  if (pageMinimized('minimax') || MINIMAX_BUSY) return;
+  if (MINIMAX_DATA && MINIMAX_DATA.ok === false) return;
+  const epoch = PAGE_EPOCH.minimax;
+  let btn = eventOrBtn;
+  if (btn && btn.currentTarget) btn = btn.currentTarget;
+  if (!btn) btn = $('btnMinimaxClaim');
+  if (!btn) return;
+  const label = btn.id === 'btnMinimaxClaim' ? '领取今日积分'
+    : (minimaxClaimed(MINIMAX_DATA && MINIMAX_DATA.status) ? '已签到' : '签到');
+  const confirming = btn.id === 'btnMinimaxClaim';
+  const confirmText = confirming ? '确认领取？点此执行' : '确认签到？点此执行';
+  const confirmLog = confirming
+    ? '待确认：再次点击「确认领取」会真实调用 MiniMax 签到接口'
+    : '待确认：再次点击「确认签到」会真实调用 MiniMax 签到接口';
+
+  if (!MINIMAX_PENDING || MINIMAX_PENDING.btn !== btn) {
+    minimaxResetClaim();
+    MINIMAX_PENDING = { btn, label };
+    btn.classList.add('confirm');
+    btn.textContent = confirmText;
+    appendMinimaxLog(confirmLog, 'warn');
+    setTimeout(() => {
+      if (epoch === PAGE_EPOCH.minimax) minimaxResetClaim();
+    }, 8000);
+    return;
+  }
+
+  minimaxResetClaim();
+  setMinimaxClaimBusy(true);
+  if (btn && btn.id !== 'btnMinimaxClaim') btn.disabled = true;
+  appendMinimaxLog('正在签到 MiniMax Code…', 'cmd');
+  call('minimax_claim')
+    .then((r) => {
+      if (epoch !== PAGE_EPOCH.minimax || pageMinimized('minimax')) return;
+      if (r && !r.ok) {
+        setMinimaxClaimBusy(false);
+        appendMinimaxLog('签到未启动：' + (r.error || '未知错误'), 'err');
+        refreshMinimax(true);
+      }
+    })
+    .catch((e) => {
+      if (epoch !== PAGE_EPOCH.minimax || pageMinimized('minimax')) return;
+      setMinimaxClaimBusy(false);
+      appendMinimaxLog('签到调用失败：' + e, 'err');
+    });
+}
+
+function onMinimaxDone(data) {
+  if (pageMinimized('minimax')) return;
+  minimaxResetClaim();
+  setMinimaxClaimBusy(false);
+  if (data) recordMinimaxOutcome(data.payload, data.exit, data.error);
+  const btn = $('btnMinimaxClaim');
+  if (btn) {
+    btn.textContent = '领取今日积分';
+    btn.classList.remove('confirm');
+  }
+  if (data && data.payload) {
+    const result = String(data.payload.result || '').toUpperCase();
+    const report = data.payload.report || result;
+    appendMinimaxLog((MINIMAX_RESULT_LABEL[result] || result || '完成') + '：' + report,
+      data.exit === 0 ? 'ok' : 'warn');
+  } else if (data && data.error) {
+    appendMinimaxLog('签到异常：' + data.error, 'err');
+  }
+  if (data && data.log) renderMinimaxLog(data.log);
+  minimaxSideState();
+  refreshMinimax(true);
+  refreshMinimaxService(true);
+}
+
+function renderMinimaxService(s) {
+  if (pageMinimized('minimax')) return;
+  MINIMAX_SERVICE = s || {};
+  const supported = MINIMAX_SERVICE.supported !== false;
+  const ok = MINIMAX_SERVICE.ok !== false;
+  const tasks = MINIMAX_SERVICE.tasks || [];
+  const task = tasks[0] || {};
+
+  const pill = $('msvcState');
+  if (!pill) return;
+  let pillText = '未检测';
+  let pillKind = '';
+  if (!supported) {
+    pillText = '仅 Windows';
+    pillKind = 'warn';
+  } else if (!ok) {
+    pillText = '读取失败';
+    pillKind = 'err';
+  } else if (MINIMAX_SERVICE.running) {
+    pillText = '运行中';
+    pillKind = 'busy';
+  } else if (MINIMAX_SERVICE.installed && MINIMAX_SERVICE.enabled) {
+    pillText = '已启用';
+    pillKind = 'ok';
+  } else if (MINIMAX_SERVICE.installed) {
+    pillText = '已停用';
+    pillKind = 'warn';
+  } else {
+    pillText = '未安装';
+  }
+  pill.textContent = pillText;
+  pill.className = 'svc-pill ' + pillKind;
+
+  const summary = $('msvcSummary');
+  if (summary) {
+    if (!supported) {
+      summary.textContent = 'MiniMax 计划任务使用 Windows 任务计划程序，当前平台不支持。';
+    } else if (!ok) {
+      summary.textContent = '状态读取失败：' + (MINIMAX_SERVICE.error || '未知错误');
+    } else if (!MINIMAX_SERVICE.installed) {
+      summary.textContent = '尚未安装 MinimaxDailyCheckin。点击「安装 / 修复」创建独立任务；'
+        + '默认从 08:05 起每天随机运行 8 次，不会改动其他平台的任务。';
+    } else if (MINIMAX_SERVICE.enabled) {
+      summary.textContent = 'MinimaxDailyCheckin 已启用'
+        + (MINIMAX_SERVICE.next_run ? '，下次运行 ' + MINIMAX_SERVICE.next_run : '') + '。';
+    } else {
+      summary.textContent = 'MinimaxDailyCheckin 已安装但被停用；点击「启用」恢复自动签到。';
+    }
+  }
+
+  syncServiceAlert('msvcAlert', (supported && !ok) ? MINIMAX_SERVICE : null,
+    '读取 MiniMax 计划任务状态');
+
+  const box = $('msvcTasks');
+  if (box) {
+    box.innerHTML = '';
+    tasks.forEach((t) => box.appendChild(makeServiceNode(t)));
+  }
+
+  const log = $('msvcLog');
+  if (log) {
+    if (MINIMAX_SERVICE.log && MINIMAX_SERVICE.log.line) {
+      log.textContent = '最近日志 ' + (MINIMAX_SERVICE.log.at || '') + ' · '
+        + MINIMAX_SERVICE.log.line;
+      log.title = (MINIMAX_SERVICE.log.path || '') + '\n' + MINIMAX_SERVICE.log.line;
+    } else {
+      log.textContent = '';
+      log.title = '';
+    }
+  }
+
+  let taskText = '—';
+  let taskHint = '未检测';
+  if (!supported) {
+    taskText = '仅 Windows';
+    taskHint = '计划任务管理不可用';
+  } else if (!ok) {
+    taskText = '读取失败';
+    taskHint = MINIMAX_SERVICE.error || '';
+  } else if (!task.installed) {
+    taskText = '未安装';
+    taskHint = '点击「安装 / 修复」创建 MinimaxDailyCheckin';
+  } else if (task.state === 'Running') {
+    taskText = '运行中';
+    taskHint = '上次 ' + (task.last_run || '尚未运行');
+  } else if (task.enabled) {
+    taskText = '已启用';
+    taskHint = task.next_run ? '下次 ' + task.next_run : '等待调度';
+  } else {
+    taskText = '已停用';
+    taskHint = '点击「启用」恢复自动签到';
+  }
+  setCard('mTask', 'mTaskHint', taskText, taskHint);
+
+  const installed = !!MINIMAX_SERVICE.installed_count;
+  const anyEnabled = tasks.some((t) => t.installed && t.enabled);
+  const canUse = supported && ok && !MINIMAX_SVC_BUSY;
+  const setBtn = (id, disabled) => {
+    const b = $(id);
+    if (b) b.disabled = disabled;
+  };
+  setBtn('btnMSvcInstall', !canUse);
+  setBtn('btnMSvcEnable', !canUse || !installed || !!MINIMAX_SERVICE.enabled);
+  setBtn('btnMSvcDisable', !canUse || !installed || !anyEnabled);
+  setBtn('btnMSvcRun', !canUse || !installed || !anyEnabled);
+  setBtn('btnMSvcStop', !canUse || !MINIMAX_SERVICE.running);
+  setBtn('btnMSvcUninstall', !canUse || !installed);
+  setBtn('btnMSvcRefresh', MINIMAX_SVC_BUSY);
+}
+
+function setMinimaxServiceBusy(on) {
+  if (pageMinimized('minimax')) return;
+  MINIMAX_SVC_BUSY = on;
+  const pill = $('msvcState');
+  if (pill && on) {
+    pill.textContent = '处理中…';
+    pill.className = 'svc-pill busy';
+  }
+  Object.keys(MINIMAX_SVC_BUTTONS).forEach((key) => {
+    if (!on) return;
+    const b = $(MINIMAX_SVC_BUTTONS[key]);
+    if (b) b.disabled = true;
+  });
+  const refresh = $('btnMSvcRefresh');
+  if (refresh) refresh.disabled = on;
+  if (!on) renderMinimaxService(MINIMAX_SERVICE || {});
+}
+
+function resetMinimaxSvcPending() {
+  if (!MINIMAX_SVC_PENDING) return;
+  const btn = $(MINIMAX_SVC_BUTTONS[MINIMAX_SVC_PENDING]);
+  if (btn) {
+    btn.classList.remove('confirm');
+    if (btn.dataset.label) {
+      btn.textContent = btn.dataset.label;
+      delete btn.dataset.label;
+    }
+  }
+  MINIMAX_SVC_PENDING = null;
+}
+
+function minimaxServiceAction(action) {
+  if (MINIMAX_SVC_BUSY || pageMinimized('minimax')) return;
+  const btn = $(MINIMAX_SVC_BUTTONS[action]);
+  if (!btn) return;
+  const epoch = PAGE_EPOCH.minimax;
+  const label = MINIMAX_SVC_ACTION_LABEL[action] || action;
+
+  if (MINIMAX_SVC_CONFIRM[action] && MINIMAX_SVC_PENDING !== action) {
+    resetMinimaxSvcPending();
+    MINIMAX_SVC_PENDING = action;
+    if (!btn.dataset) btn.dataset = {};
+    btn.dataset.label = btn.textContent;
+    btn.classList.add('confirm');
+    btn.textContent = '确认' + label + '？';
+    appendMinimaxLog('待确认：' + label + ' MiniMax 计划任务（再次点击按钮执行）', 'warn');
+    setTimeout(() => {
+      if (epoch === PAGE_EPOCH.minimax && MINIMAX_SVC_PENDING) resetMinimaxSvcPending();
+    }, 8000);
+    return;
+  }
+
+  resetMinimaxSvcPending();
+  setMinimaxServiceBusy(true);
+  appendMinimaxLog('MiniMax 计划任务：' + label + '…', 'cmd');
+  call('minimax_service_action', action)
+    .then((r) => {
+      if (epoch !== PAGE_EPOCH.minimax || pageMinimized('minimax')) return;
+      if (r && r.ok) {
+        setServiceAlert('msvcAlert', null);
+        appendMinimaxLog('MiniMax 计划任务：' + (r.message || (label + '完成')), 'ok');
+      } else {
+        setServiceAlert('msvcAlert', r || { ok: false, error: '操作失败' });
+        appendMinimaxLog('MiniMax 计划任务：'
+          + ((r && (r.error || r.message)) || '操作失败'), 'err');
+      }
+      if (r && r.status) renderMinimaxService(r.status);
+      else return refreshMinimaxService(true);
+    })
+    .catch((e) => {
+      if (epoch !== PAGE_EPOCH.minimax || pageMinimized('minimax')) return;
+      setServiceAlert('msvcAlert', { ok: false, error: '调用后台失败：' + e,
+        code: 'ipc-failed' });
+      appendMinimaxLog('MiniMax 计划任务调用失败：' + e, 'err');
+    })
+    .finally(() => {
+      if (epoch !== PAGE_EPOCH.minimax) return;
+      MINIMAX_SVC_BUSY = false;
+      refreshMinimaxService(true).finally(() => setMinimaxServiceBusy(false));
+    });
+}
+
+function refreshMinimaxService(silent) {
+  if (pageMinimized('minimax') || MINIMAX_SVC_BUSY || MINIMAX_SVC_REFRESHING) {
+    return Promise.resolve();
+  }
+  MINIMAX_SVC_REFRESHING = true;
+  const epoch = PAGE_EPOCH.minimax;
+  const seq = ++MINIMAX_SVC_SEQ;
+  const btn = $('btnMSvcRefresh');
+  if (btn) btn.disabled = true;
+  return call('minimax_service_status')
+    .then((s) => {
+      if (epoch !== PAGE_EPOCH.minimax || seq !== MINIMAX_SVC_SEQ) return;
+      if (pageMinimized('minimax')) return;
+      renderMinimaxService(s);
+      if (!silent && s && s.ok === false) {
+        appendMinimaxLog('读取 MiniMax 计划任务失败：' + (s.error || '未知错误'), 'err');
+      }
+    })
+    .catch((e) => {
+      if (epoch !== PAGE_EPOCH.minimax || seq !== MINIMAX_SVC_SEQ) return;
+      if (pageMinimized('minimax')) return;
+      renderMinimaxService({ supported: true, ok: false, error: String(e), tasks: [] });
+      appendMinimaxLog('读取 MiniMax 计划任务异常：' + e, 'err');
+    })
+    .finally(() => {
+      if (epoch !== PAGE_EPOCH.minimax) return;
+      MINIMAX_SVC_REFRESHING = false;
+      if (seq === MINIMAX_SVC_SEQ) {
+        const refresh = $('btnMSvcRefresh');
+        if (refresh) refresh.disabled = MINIMAX_SVC_BUSY;
+      }
+    });
+}
+
+function scheduleMinimaxServicePoll() {
+  if (MINIMAX_SVC_TIMER) clearPageTimer(MINIMAX_SVC_TIMER);
+  MINIMAX_SVC_TIMER = null;
+  if (pageMinimized('minimax')) return;
+  const epoch = PAGE_EPOCH.minimax;
+  const delay = (MINIMAX_SERVICE && MINIMAX_SERVICE.running) ? 20000 : 180000;
+  MINIMAX_SVC_TIMER = setTimeout(() => {
+    MINIMAX_SVC_TIMER = null;
+    if (epoch !== PAGE_EPOCH.minimax || pageMinimized('minimax')) return;
+    if (document.hidden || CURRENT_PAGE !== 'minimax') {
+      scheduleMinimaxServicePoll();
+      return;
+    }
+    refreshMinimaxService(true).finally(scheduleMinimaxServicePoll);
+  }, delay);
+}
+
+/* ---------- 豆包多账号监控 ---------- */
+
+const DOUBAO_RESULT_LABEL = {
+  OK: '正常',
+  CLAIMED: '签到成功',
+  ALREADY: '今日已签到',
+  NO_TASK: '没有签到任务',
+  DRY_RUN: '仅预览',
+  NO_AUTH: '未登录',
+  AUTH_REJECTED: '登录态失效',
+  AUTH_ERROR: '登录态异常',
+  FORBIDDEN: '无权限',
+  NETWORK: '网络异常',
+  TIMEOUT: '请求超时',
+  ERROR: '失败',
+  FAILED: '失败',
+};
+
+const DOUBAO_FAIL_RESULTS = [
+  'AUTH_REJECTED', 'AUTH_ERROR', 'FORBIDDEN', 'NETWORK', 'TIMEOUT',
+  'ERROR', 'FAILED',
+];
+
+const DOUBAO_SVC_BUTTONS = {
+  install: 'btnDSvcInstall',
+  uninstall: 'btnDSvcUninstall',
+  enable: 'btnDSvcEnable',
+  disable: 'btnDSvcDisable',
+  run: 'btnDSvcRun',
+  stop: 'btnDSvcStop',
+};
+
+const DOUBAO_SVC_ACTION_LABEL = {
+  install: '安装 / 修复',
+  uninstall: '卸载',
+  enable: '启用',
+  disable: '停用',
+  run: '立即运行',
+  stop: '停止',
+};
+
+const DOUBAO_SVC_CONFIRM = { install: true, uninstall: true };
+
+let DOUBAO_DATA = null;
+let DOUBAO_SERVICE = null;
+let DOUBAO_BUSY = false;
+let DOUBAO_PENDING = false;
+let DOUBAO_LAST_EVENT = null;
+let DOUBAO_EDIT_ID = null;
+let DOUBAO_ACCOUNT_PENDING = null;
+let DOUBAO_SVC_BUSY = false;
+let DOUBAO_SVC_PENDING = null;
+let DOUBAO_SVC_REFRESHING = false;
+let DOUBAO_SVC_TIMER = null;
+let DOUBAO_SVC_SEQ = 0;
+
+function doubaoSetDot(kind, detail, text) {
+  return paintSideEvent('doubaoDot', 'doubaoSideHint',
+    { kind, title: detail, text });
+}
+
+function doubaoNum(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function doubaoFmt(value) {
+  const n = doubaoNum(value);
+  return n === null ? '—' : n.toLocaleString('zh-CN');
+}
+
+function doubaoSourceLabel(source) {
+  if (!source) return '未知来源';
+  if (source === 'manual') return '手动添加';
+  if (source === 'env') return '环境变量';
+  if (source === 'import') return '本机导入';
+  if (/doubao/i.test(source)) return '豆包客户端';
+  if (/chrome/i.test(source)) return 'Chrome';
+  if (/edge/i.test(source)) return 'Edge';
+  if (/brave/i.test(source)) return 'Brave';
+  return String(source);
+}
+
+function doubaoStoredMap() {
+  const map = {};
+  const stored = (DOUBAO_DATA && DOUBAO_DATA.accounts) || [];
+  stored.forEach((item) => {
+    if (item && item.id) map[item.id] = item;
+  });
+  return map;
+}
+
+/** 合并 status.per_account、doctor.account_list 与本地账号库，界面只展示公开字段。 */
+function doubaoRows(data) {
+  const source = data || DOUBAO_DATA || {};
+  const status = source.status || null;
+  const doctor = source.doctor || null;
+  const stored = {};
+  (source.accounts || []).forEach((item) => {
+    if (item && item.id) stored[item.id] = item;
+  });
+  const merged = {};
+  const order = [];
+  const touch = (row) => {
+    if (!row || !row.id) return null;
+    if (!merged[row.id]) {
+      merged[row.id] = { id: row.id, name: '', source: '', state: 'unknown' };
+      order.push(row.id);
+    }
+    return merged[row.id];
+  };
+  ((status && status.per_account) || []).forEach((row) => {
+    const target = touch(row);
+    if (!target) return;
+    Object.assign(target, row);
+    target.seen = true;
+  });
+  ((doctor && doctor.account_list) || []).forEach((row) => {
+    const target = touch(row);
+    if (!target) return;
+    if (!target.name && row.name) target.name = row.name;
+    if (!target.source && row.source) target.source = row.source;
+    target.has_session = !!row.has_session;
+    if (!target.seen) target.state = row.has_session ? 'unknown' : 'auth_invalid';
+  });
+  Object.keys(stored).forEach((id) => {
+    const row = stored[id];
+    const target = touch(row);
+    if (!target) return;
+    target.stored = true;
+    target.added_at = row.added_at || '';
+    target.updated_at = row.updated_at || '';
+    if (!target.name) target.name = row.name || row.id;
+    if (!target.source) target.source = row.source || '';
+  });
+  return order.map((id) => {
+    const row = merged[id];
+    if (!row.name) row.name = row.id || '豆包账号';
+    if (row.stored === undefined && stored[row.id]) row.stored = true;
+    return row;
+  });
+}
+
+function doubaoOkRows(rows) {
+  return (rows || []).filter((row) => row && row.ok === true);
+}
+
+function doubaoTrackedRows(rows) {
+  const list = (rows || []).filter((row) => row && row.ok === true);
+  if (list.length) return list;
+  return (rows || []).filter((row) => row && row.seen && row.state !== 'no_task');
+}
+
+function doubaoTodayPoints(rows) {
+  let total = 0;
+  (rows || []).forEach((row) => {
+    if (row && row.ok === true && row.checked_in) {
+      total += doubaoNum(row.reward_amount) || 0;
+    }
+  });
+  if (!total && DOUBAO_LAST_EVENT && DOUBAO_LAST_EVENT.kind === 'ok'
+      && isToday(DOUBAO_LAST_EVENT.at)) {
+    total = doubaoNum(DOUBAO_LAST_EVENT.points) || 0;
+  }
+  return total;
+}
+
+function doubaoStreak(rows) {
+  let best = null;
+  (rows || []).forEach((row) => {
+    if (!row || row.ok !== true) return;
+    const days = doubaoNum(row.continuous_days);
+    if (days !== null && (best === null || days > best)) best = days;
+  });
+  return best;
+}
+
+function doubaoSuccessText(points) {
+  const amount = doubaoNum(points);
+  if (amount !== null && amount > 0) {
+    return '今天已签到，成功领取' + amount + '额度！';
+  }
+  return '今天已签到，成功领取额度！';
+}
+
+/** 侧边栏豆包最新事件：图形和文字来自同一份查询 / 领取结论。 */
+function doubaoSideEvent(data) {
+  const info = data || DOUBAO_DATA || {};
+  const status = info.status || null;
+  const doctor = info.doctor || null;
+  if (!data && !DOUBAO_DATA) {
+    return { kind: 'busy', text: '正在检测…', title: '尚未检测豆包登录态' };
+  }
+  if (info.ok === false) {
+    return { kind: 'exception', title: info.error || '豆包监控不可用' };
+  }
+  if (info.busy || DOUBAO_BUSY) {
+    return { kind: 'busy', text: '正在签到…', title: '豆包签到正在执行' };
+  }
+  const rows = doubaoRows(info);
+  const loggedIn = !!(status && (status.logged_in || status.checked_in))
+    || rows.some((row) => row.ok === true || row.state === 'checked_in'
+      || row.state === 'claimable');
+  if (status) {
+    const result = String(status.result || '').toUpperCase();
+    if (result === 'NO_AUTH') {
+      return { kind: 'warn', text: '未登录',
+               title: status.report || '没有可用的豆包登录态' };
+    }
+    if (DOUBAO_FAIL_RESULTS.indexOf(result) >= 0) {
+      return { kind: 'err', text: '签到失败，查看日志原因。',
+               title: status.report || result };
+    }
+    if (status.no_task && !loggedIn) {
+      return { kind: 'warn', text: '当前没有每日签到任务。',
+               title: status.report || '豆包账号里没有每日签到任务' };
+    }
+    if (status.checked_in) {
+      return {
+        kind: 'ok',
+        text: doubaoSuccessText(doubaoTodayPoints(rows)),
+        title: status.report || '豆包账号今日均已签到',
+      };
+    }
+    if (DOUBAO_LAST_EVENT && isToday(DOUBAO_LAST_EVENT.at)) {
+      if (DOUBAO_LAST_EVENT.kind === 'err'
+          || DOUBAO_LAST_EVENT.kind === 'exception'
+          || DOUBAO_LAST_EVENT.kind === 'ok') {
+        return DOUBAO_LAST_EVENT;
+      }
+    }
+    if (loggedIn) {
+      const tracked = doubaoTrackedRows(rows);
+      const checked = tracked.filter((row) => row.checked_in).length;
+      if (checked > 0 && checked < tracked.length) {
+        return { kind: 'warn', text: '部分账号尚未签到。',
+                 title: '今日已签 ' + checked + '/' + tracked.length };
+      }
+      if (status.result === 'OK' && status.no_task) {
+        return { kind: 'warn', text: '当前没有每日签到任务。',
+                 title: status.report || '豆包账号里没有每日签到任务' };
+      }
+      return { kind: 'warn', text: '今日尚未签到，点击一键签到。',
+               title: status.report || '豆包今日尚未签到' };
+    }
+    return { kind: 'warn', text: '未登录',
+             title: status.report || '没有可用的豆包登录态' };
+  }
+  if (doctor) {
+    const dr = String(doctor.result || '').toUpperCase();
+    if (dr === 'NO_AUTH') {
+      return { kind: 'warn', text: '未登录', title: doctor.report || '未找到豆包登录态' };
+    }
+    if (dr === 'AUTH_REJECTED' || dr === 'AUTH_ERROR') {
+      return { kind: 'err', text: '签到失败，查看日志原因。',
+               title: doctor.report || '豆包登录态异常' };
+    }
+    if (dr === 'OK') {
+      return { kind: 'warn', text: '已登录，尚未签到。',
+               title: doctor.report || '豆包登录态可读' };
+    }
+    return { kind: 'exception', title: doctor.report || dr };
+  }
+  return { kind: 'busy', text: '正在检测…', title: '尚未检测豆包登录态' };
+}
+
+function doubaoSetSideState() {
+  if (pageMinimized('doubao')) return;
+  const event = doubaoSideEvent();
+  doubaoSetDot(event.kind, event.title, event.text);
+}
+
+/** 记录豆包本次签到结果；当天有效。 */
+function recordDoubaoOutcome(payload, exit, error) {
+  const p = payload && typeof payload === 'object' ? payload : {};
+  const result = String(p.result || '').toUpperCase();
+  const report = p.report || p.error || error || result;
+  const at = Date.now();
+  if (result === 'NO_AUTH') {
+    DOUBAO_LAST_EVENT = { kind: 'warn', text: '未登录', title: report, at };
+  } else if (result === 'CLAIMED' || result === 'ALREADY') {
+    DOUBAO_LAST_EVENT = {
+      kind: 'ok', text: doubaoSuccessText(p.points), title: report,
+      points: p.points, at,
+    };
+  } else if (result === 'NO_TASK') {
+    DOUBAO_LAST_EVENT = { kind: 'warn', text: '当前没有每日签到任务。', title: report, at };
+  } else if (result === 'DRY_RUN') {
+    DOUBAO_LAST_EVENT = { kind: 'warn', text: '仅预览，未真实签到。', title: report, at };
+  } else if (DOUBAO_FAIL_RESULTS.indexOf(result) >= 0 || exit !== 0) {
+    DOUBAO_LAST_EVENT = { kind: 'err', text: '签到失败，查看日志原因。', title: report, at };
+  } else if (result) {
+    DOUBAO_LAST_EVENT = { kind: 'exception', title: report || result, at };
+  } else {
+    DOUBAO_LAST_EVENT = null;
+  }
+}
+
+function setDoubaoDd(index, value, title) {
+  const dds = $('doubaoKv') ? $('doubaoKv').querySelectorAll('dd') : [];
+  const dd = dds[index];
+  if (!dd) return;
+  dd.textContent = value == null || value === '' ? '—' : String(value);
+  dd.title = title || '';
+}
+
+function renderDoubaoCards(data) {
+  if (pageMinimized('doubao')) return;
+  const status = data.status || null;
+  const doctor = data.doctor || null;
+  const rows = doubaoRows(data);
+  const tracked = doubaoTrackedRows(rows);
+  const checked = tracked.filter((row) => row.checked_in).length;
+  const total = tracked.length;
+
+  let stateText = '—';
+  let stateHint = '等待查询';
+  if (status) {
+    const result = String(status.result || '').toUpperCase();
+    if (result === 'NO_AUTH') {
+      stateText = '未登录';
+    } else if (status.no_task && !status.logged_in) {
+      stateText = '无签到任务';
+    } else if (status.checked_in) {
+      stateText = '今日已签到';
+    } else if (status.logged_in) {
+      stateText = '待签到';
+    } else {
+      stateText = DOUBAO_RESULT_LABEL[result] || result || '异常';
+    }
+    stateHint = status.report || status.error || '';
+  } else if (doctor) {
+    const dr = String(doctor.result || '').toUpperCase();
+    stateText = dr === 'OK' ? '未签到' : (DOUBAO_RESULT_LABEL[dr] || dr || '—');
+    stateHint = doctor.report || '';
+  }
+  setCard('dState', 'dStateHint', stateText, stateHint);
+
+  if (status && (status.result === 'OK' || status.logged_in)) {
+    const points = doubaoTodayPoints(rows);
+    setCard('dPoints', 'dPointsHint', points,
+      total ? '已签 ' + checked + '/' + total + ' 个账号' : '今日签到奖励额度');
+  } else {
+    setCard('dPoints', 'dPointsHint', '—',
+      status ? '查询失败或未登录' : '等待查询');
+  }
+
+  const streak = doubaoStreak(rows);
+  setCard('dStreak', 'dStreakHint', streak == null ? '—' : streak,
+    streak == null ? '暂无连续签到记录' : '最长连续签到天数');
+
+  setDoubaoDd(0, status ? (status.checked_in ? '是'
+    : (status.logged_in ? '否' : '—')) : '—');
+  setDoubaoDd(1, status && (status.result === 'OK' || status.logged_in)
+    ? doubaoTodayPoints(rows) : '—');
+  setDoubaoDd(2, streak == null ? '—' : streak + ' 天');
+  setDoubaoDd(3, rows.length ? rows.length + ' 个' : '—');
+  setDoubaoDd(4, doctor
+    ? (doctor.result === 'OK' ? '可读取' : (DOUBAO_RESULT_LABEL[doctor.result] || doctor.result || '异常'))
+    : '—', (doctor && doctor.report) || '');
+  setDoubaoDd(5, data.at || '—');
+}
+
+function doubaoStateLabel(row) {
+  const state = String((row && row.state) || '');
+  if (state === 'checked_in') return ['今日已签', 'ok'];
+  if (state === 'claimable') return ['待签到', 'warn'];
+  if (state === 'no_task') return ['无签到任务', 'off'];
+  if (state === 'auth_invalid') return ['登录态失效', 'err'];
+  if (state === 'error') return ['查询异常', 'err'];
+  if (row && row.has_session === false) return ['缺少会话', 'err'];
+  if (row && row.has_session) return ['已登录', 'ok'];
+  return ['待检测', 'warn'];
+}
+
+function renderDoubaoAccounts(data) {
+  if (pageMinimized('doubao')) return;
+  const box = $('doubaoAccounts');
+  if (!box) return;
+  const at = $('doubaoAccountsAt');
+  const rows = doubaoRows(data);
+  box.innerHTML = '';
+
+  if (!rows.length) {
+    traeEmpty(box, '还没有豆包账号。登录豆包电脑版或 Chrome / Edge / Brave 后点击'
+      + '「从本机导入」，也可以点击「添加账号」粘贴 Cookie。');
+    if (at) at.textContent = data && data.at ? '刷新于 ' + data.at : '尚未刷新';
+    return;
+  }
+
+  rows.forEach((row) => {
+    const card = document.createElement('article');
+    card.className = 'account-card trae-account'
+      + (row.ok === true && row.checked_in ? ' active' : '');
+
+    const head = document.createElement('div');
+    head.className = 'ta-head';
+    const display = row.name || row.id || '豆包账号';
+    const identity = document.createElement('div');
+    identity.className = 'ta-identity';
+    const name = document.createElement('div');
+    name.className = 'ta-name';
+    name.textContent = display;
+    name.title = display;
+    const sub = document.createElement('div');
+    sub.className = 'ta-sub';
+    const subParts = [doubaoSourceLabel(row.source)];
+    if (row.has_session) subParts.push('会话有效');
+    else if (row.has_session === false) subParts.push('缺少 sessionid');
+    sub.textContent = subParts.join(' · ');
+    sub.title = sub.textContent;
+    identity.append(name, sub);
+    const info = doubaoStateLabel(row);
+    head.append(accountAvatarElement(null, display), identity,
+      accountStateElement(info[0], info[1], row.error || row.message || ''));
+    card.appendChild(head);
+
+    const badges = document.createElement('div');
+    badges.className = 'ta-badges';
+    badges.appendChild(traeBadge(doubaoSourceLabel(row.source),
+      row.stored ? 'member' : 'warn'));
+    if (row.state === 'no_task' && row.kinds && row.kinds.length) {
+      badges.appendChild(traeBadge('任务: ' + row.kinds.join('/'), 'warn'));
+    }
+    if (row.stored) badges.appendChild(traeBadge('已保存', 'student'));
+    card.appendChild(badges);
+
+    const metrics = document.createElement('div');
+    metrics.className = 'ta-metrics';
+    metrics.appendChild(accountMetricElement('连续签到',
+      row.continuous_days != null ? row.continuous_days + ' 天' : '—',
+      '连续签到天数'));
+    metrics.appendChild(accountMetricElement('今日奖励',
+      row.reward_amount != null ? '+' + doubaoFmt(row.reward_amount) : '—',
+      '每日签到奖励额度'));
+    metrics.appendChild(accountMetricElement('累计额度',
+      row.total_amount != null ? doubaoFmt(row.total_amount) : '—',
+      '当前累计体验额度', 'narrow'));
+    card.appendChild(metrics);
+
+    const meta = document.createElement('div');
+    meta.className = 'ta-meta';
+    const idText = row.id ? String(row.id) : '—';
+    meta.textContent = 'ID ' + (idText.length > 16 ? idText.slice(0, 16) + '…' : idText)
+      + (row.updated_at ? ' · 更新 ' + row.updated_at : '');
+    meta.title = row.error || row.message || idText;
+    card.appendChild(meta);
+
+    if (row.stored) {
+      const actions = document.createElement('div');
+      actions.className = 'ta-actions';
+      const armed = DOUBAO_ACCOUNT_PENDING
+        && DOUBAO_ACCOUNT_PENDING.id === row.id;
+      const rename = document.createElement('button');
+      rename.type = 'button';
+      rename.className = 'mini-btn';
+      rename.dataset.doubaoAction = 'rename';
+      rename.dataset.doubaoId = row.id;
+      rename.textContent = '改名';
+      rename.title = '修改豆包账号备注名';
+      rename.disabled = DOUBAO_BUSY;
+      actions.appendChild(rename);
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'mini-btn danger' + (armed ? ' confirm' : '');
+      remove.dataset.doubaoAction = 'remove';
+      remove.dataset.doubaoId = row.id;
+      remove.textContent = armed && DOUBAO_ACCOUNT_PENDING.action === 'remove'
+        ? '确认删除？' : '删除';
+      remove.title = '从本机删除这个豆包账号（需要二次确认）';
+      remove.disabled = DOUBAO_BUSY;
+      actions.appendChild(remove);
+      card.appendChild(actions);
+    }
+
+    box.appendChild(card);
+  });
+  if (at) at.textContent = data && data.at ? '刷新于 ' + data.at : '尚未刷新';
+}
+
+function renderDoubaoDetail(data) {
+  if (pageMinimized('doubao')) return;
+  const box = $('doubaoDetail');
+  if (!box) return;
+  const at = $('doubaoDetailAt');
+  const rows = doubaoRows(data);
+  box.innerHTML = '';
+  if (!rows.length) {
+    traeEmpty(box, '当前没有账号状态记录（可能尚未登录或查询失败）');
+    if (at) at.textContent = data && data.at ? data.at : '尚未查询';
+    return;
+  }
+  rows.forEach((row) => {
+    const el = document.createElement('div');
+    el.className = 'qcamp' + (row.ok === true && row.checked_in ? ' claimed' : '');
+    const top = document.createElement('div');
+    top.className = 'qcamp-top';
+    const key = document.createElement('span');
+    key.className = 'qcamp-key';
+    key.textContent = row.name || row.id || '豆包账号';
+    const reward = document.createElement('span');
+    reward.className = 'qcamp-reward';
+    if (row.reward_amount != null) reward.textContent = '+' + doubaoFmt(row.reward_amount);
+    else if (row.continuous_days != null) reward.textContent = '连签 ' + row.continuous_days + ' 天';
+    else reward.textContent = '';
+    top.append(key, reward);
+    el.appendChild(top);
+
+    const tagRow = document.createElement('div');
+    tagRow.className = 'task-top';
+    const info = doubaoStateLabel(row);
+    const tag = document.createElement('span');
+    tag.className = 'tag ' + (info[1] === 'ok' ? 'claimed' : info[1] === 'err' ? 'locked' : 'buddy');
+    tag.textContent = info[0];
+    tagRow.appendChild(tag);
+    el.appendChild(tagRow);
+
+    const meta = document.createElement('p');
+    meta.className = 'qcamp-meta';
+    meta.textContent = [
+      doubaoSourceLabel(row.source),
+      row.message || row.error || '',
+      row.kinds && row.kinds.length ? '现有任务：' + row.kinds.join('/') : '',
+    ].filter(Boolean).join(' · ');
+    el.appendChild(meta);
+    box.appendChild(el);
+  });
+  if (at) at.textContent = data && data.at ? data.at : '已同步';
+}
+
+function appendDoubaoLog(text, kind) {
+  if (pageMinimized('doubao')) return;
+  const box = $('doubaoLog');
+  if (!box) return;
+  kind = kind || classify(text);
+  const spec = LOG_KINDS[kind] || LOG_KINDS.info;
+  const row = document.createElement('div');
+  row.className = 'line t-' + kind;
+  const ico = document.createElement('span');
+  ico.className = 'ico';
+  ico.textContent = spec.ico;
+  const txt = document.createElement('span');
+  txt.className = 'txt';
+  txt.textContent = text;
+  row.append(ico, txt);
+  box.appendChild(row);
+  while (box.childElementCount > 400) box.removeChild(box.firstChild);
+  box.scrollTop = box.scrollHeight;
+}
+
+function renderDoubaoLog(log) {
+  if (pageMinimized('doubao')) return;
+  const box = $('doubaoLog');
+  if (!box) return;
+  box.innerHTML = '';
+  ((log && log.lines) || []).forEach((line) => appendDoubaoLog(line));
+  const at = $('doubaoLogAt');
+  if (at) at.textContent = log && log.at ? '最近写入 ' + log.at : '尚无日志';
+}
+
+function renderDoubao(data) {
+  if (pageMinimized('doubao')) return;
+  DOUBAO_DATA = data || {};
+  applyDesktopInfo({ doubao: DOUBAO_DATA.desktop });
+  const ok = DOUBAO_DATA.ok !== false;
+  if (!ok) {
+    setCard('dState', 'dStateHint', '不可用',
+      DOUBAO_DATA.error || '请检查 doubao_signin.py 是否存在');
+    setCard('dPoints', 'dPointsHint', '—', '无法读取');
+    setCard('dStreak', 'dStreakHint', '—', '无法读取');
+    renderDoubaoAccounts(null);
+    renderDoubaoDetail(null);
+    renderDoubaoLog(DOUBAO_DATA.log);
+    const event = doubaoSideEvent(DOUBAO_DATA);
+    doubaoSetDot(event.kind, event.title, event.text);
+    if (!DOUBAO_DATA.busy) {
+      appendDoubaoLog('豆包监控不可用：' + (DOUBAO_DATA.error || '未知错误'), 'err');
+    }
+    setDoubaoAvailability(false);
+    return;
+  }
+  renderDoubaoCards(DOUBAO_DATA);
+  renderDoubaoAccounts(DOUBAO_DATA);
+  renderDoubaoDetail(DOUBAO_DATA);
+  renderDoubaoLog(DOUBAO_DATA.log);
+  const hint = $('doubaoHint');
+  if (hint) {
+    const rows = doubaoRows(DOUBAO_DATA);
+    hint.textContent = '刷新监控只读；一键签到与账号操作会真实改动本地账号或服务端签到状态，'
+      + 'Cookie 加密保存在本机且不会回显。'
+      + (rows.length ? ' 当前共 ' + rows.length + ' 个账号。' : '');
+    hint.title = DOUBAO_DATA.path ? '脚本路径：' + DOUBAO_DATA.path : '';
+  }
+  setDoubaoAvailability(true);
+  if (DOUBAO_DATA.busy) {
+    DOUBAO_BUSY = true;
+    setDoubaoBusy(true, '任务执行中…');
+  } else if (DOUBAO_BUSY) {
+    setDoubaoBusy(false);
+  }
+  doubaoSetSideState();
+  if (DOUBAO_DATA.errors && DOUBAO_DATA.errors.length) {
+    DOUBAO_DATA.errors.forEach((line) => appendDoubaoLog(line, 'warn'));
+  }
+}
+
+function refreshDoubao(silent) {
+  if (pageMinimized('doubao') || DOUBAO_LOADING) return Promise.resolve();
+  DOUBAO_LOADING = true;
+  const epoch = PAGE_EPOCH.doubao;
+  const btn = $('btnDoubaoRefresh');
+  if (btn) btn.disabled = true;
+  if (!DOUBAO_DATA) {
+    doubaoSetDot('busy', '正在检测豆包账号与登录态', '正在检测…');
+  }
+  if (!silent) appendDoubaoLog('正在读取豆包账号、签到状态与日志…', 'meta');
+  return call('doubao_monitor')
+    .then((data) => {
+      if (epoch !== PAGE_EPOCH.doubao || pageMinimized('doubao')) return;
+      if (data && data.busy && DOUBAO_DATA
+          && !(doubaoRows(data) || []).length) {
+        DOUBAO_DATA.log = data.log || DOUBAO_DATA.log;
+        DOUBAO_DATA.busy = true;
+        renderDoubaoLog(DOUBAO_DATA.log);
+        doubaoSetSideState();
+        return;
+      }
+      DOUBAO_LOADED = true;
+      DOUBAO_AT = Date.now();
+      renderDoubao(data);
+    })
+    .catch((e) => {
+      if (epoch !== PAGE_EPOCH.doubao || pageMinimized('doubao')) return;
+      DOUBAO_LOADED = true;
+      DOUBAO_AT = Date.now();
+      renderDoubao({ ok: false, error: String(e), log: null });
+      appendDoubaoLog('刷新豆包监控失败：' + e, 'err');
+    })
+    .finally(() => {
+      if (epoch !== PAGE_EPOCH.doubao) return;
+      DOUBAO_LOADING = false;
+      if (btn) btn.disabled = false;
+    });
+}
+
+function setDoubaoAvailability(on) {
+  if (pageMinimized('doubao')) return;
+  const ids = ['btnDoubaoCheckin', 'btnDoubaoImport', 'btnDoubaoAdd',
+    'btnDoubaoAccountsRefresh'];
+  ids.forEach((id) => {
+    const btn = $(id);
+    if (btn) btn.disabled = !on;
+  });
+  if (!on && typeof document.querySelectorAll === 'function') {
+    document.querySelectorAll('#doubaoAccounts [data-doubao-action]').forEach((b) => {
+      b.disabled = true;
+    });
+  }
+}
+
+function setDoubaoBusy(on, label) {
+  if (pageMinimized('doubao')) return;
+  DOUBAO_BUSY = !!on;
+  const ids = ['btnDoubaoCheckin', 'btnDoubaoImport', 'btnDoubaoAdd',
+    'btnDoubaoAccountsRefresh'];
+  const available = !!(DOUBAO_DATA && DOUBAO_DATA.ok !== false);
+  ids.forEach((id) => {
+    const btn = $(id);
+    if (btn) btn.disabled = !available || !!on;
+  });
+  if (typeof document.querySelectorAll === 'function') {
+    document.querySelectorAll('#doubaoAccounts [data-doubao-action]').forEach((b) => {
+      b.disabled = !!on || !available;
+    });
+  }
+  if (on) {
+    doubaoSetDot('busy', label || '豆包任务正在执行', '正在签到…');
+  } else {
+    doubaoSetSideState();
+  }
+}
+
+function doubaoResetCheckin() {
+  if (!DOUBAO_PENDING) return;
+  const btn = $('btnDoubaoCheckin');
+  if (btn) {
+    btn.classList.remove('confirm');
+    btn.textContent = '一键签到';
+  }
+  DOUBAO_PENDING = false;
+}
+
+function doubaoCheckin() {
+  if (pageMinimized('doubao') || DOUBAO_BUSY) return;
+  if (DOUBAO_DATA && DOUBAO_DATA.ok === false) return;
+  const epoch = PAGE_EPOCH.doubao;
+  const btn = $('btnDoubaoCheckin');
+  if (!DOUBAO_PENDING) {
+    DOUBAO_PENDING = true;
+    if (btn) {
+      btn.classList.add('confirm');
+      btn.textContent = '确认签到？点此执行';
+    }
+    appendDoubaoLog('待确认：再次点击会真实调用豆包签到接口，逐个账号签到', 'warn');
+    setTimeout(() => {
+      if (epoch === PAGE_EPOCH.doubao) doubaoResetCheckin();
+    }, 8000);
+    return;
+  }
+  doubaoResetCheckin();
+  setDoubaoBusy(true, '正在签到…');
+  appendDoubaoLog('正在签到豆包账号…', 'cmd');
+  call('doubao_claim')
+    .then((r) => {
+      if (epoch !== PAGE_EPOCH.doubao || pageMinimized('doubao')) return;
+      if (r && r.ok === false) {
+        setDoubaoBusy(false);
+        appendDoubaoLog('签到未启动：' + (r.error || '未知错误'), 'err');
+        refreshDoubao(true);
+      }
+    })
+    .catch((e) => {
+      if (epoch !== PAGE_EPOCH.doubao || pageMinimized('doubao')) return;
+      setDoubaoBusy(false);
+      appendDoubaoLog('签到调用失败：' + e, 'err');
+    });
+}
+
+function onDoubaoDone(data) {
+  if (pageMinimized('doubao')) return;
+  doubaoResetCheckin();
+  setDoubaoBusy(false);
+  if (data) recordDoubaoOutcome(data.payload, data.exit, data.error);
+  const btn = $('btnDoubaoCheckin');
+  if (btn) {
+    btn.textContent = '一键签到';
+    btn.classList.remove('confirm');
+  }
+  const payload = data && data.payload ? data.payload : null;
+  if (payload) {
+    const result = String(payload.result || '').toUpperCase();
+    appendDoubaoLog((DOUBAO_RESULT_LABEL[result] || result || '完成') + '：'
+      + (payload.report || payload.message || ''),
+      data.exit === 0 ? 'ok' : 'warn');
+    (payload.per_account || []).forEach((row) => {
+      if (!row || typeof row !== 'object') return;
+      const mark = row.ok ? '✔' : '✖';
+      const gained = row.points ? ' +' + row.points : '';
+      appendDoubaoLog('  ' + mark + ' ' + (row.name || '账号') + gained
+        + ' ' + (row.message || row.outcome || ''), row.ok ? 'ok' : 'warn');
+    });
+  } else if (data && data.error) {
+    appendDoubaoLog('签到异常：' + data.error, 'err');
+  }
+  if (data && data.log) renderDoubaoLog(data.log);
+  doubaoSetSideState();
+  refreshDoubao(true);
+  refreshDoubaoService(true);
+}
+
+function doubaoImport(btn) {
+  if (pageMinimized('doubao') || DOUBAO_BUSY || DOUBAO_LOADING) return Promise.resolve();
+  const epoch = PAGE_EPOCH.doubao;
+  const button = btn || $('btnDoubaoImport');
+  if (button) button.disabled = true;
+  appendDoubaoLog('正在扫描本机豆包客户端 / 浏览器 Cookie 并导入账号…', 'cmd');
+  return call('doubao_import')
+    .then((r) => {
+      if (epoch !== PAGE_EPOCH.doubao || pageMinimized('doubao')) return;
+      if (!r || r.ok === false) {
+        const reason = (r && (r.report || r.error)) || '未找到可导入的豆包登录态';
+        appendDoubaoLog('导入豆包账号：' + reason, r && r.result === 'NO_AUTH' ? 'warn' : 'err');
+      } else {
+        appendDoubaoLog('导入豆包账号：' + (r.report || '完成'), 'ok');
+        appendDoubaoLog('本机导入：新增 ' + ((r.imported || []).length)
+          + ' 个，更新 ' + ((r.updated || []).length) + ' 个', 'meta');
+      }
+      if (r && r.errors && r.errors.length) {
+        r.errors.forEach((item) => {
+          const text = item && typeof item === 'object'
+            ? [item.label, item.error].filter(Boolean).join('：') || JSON.stringify(item)
+            : String(item);
+          appendDoubaoLog('  ' + text, 'warn');
+        });
+      }
+      return refreshDoubao(true);
+    })
+    .catch((e) => {
+      if (epoch !== PAGE_EPOCH.doubao || pageMinimized('doubao')) return;
+      appendDoubaoLog('导入豆包账号调用失败：' + e, 'err');
+    })
+    .finally(() => {
+      if (epoch !== PAGE_EPOCH.doubao || !button) return;
+      const available = !(DOUBAO_DATA && DOUBAO_DATA.ok === false);
+      button.disabled = DOUBAO_BUSY || !available;
+    });
+}
+
+function doubaoAccountAction(action, id) {
+  if (pageMinimized('doubao') || DOUBAO_BUSY) return;
+  const rows = doubaoRows(DOUBAO_DATA);
+  const account = rows.find((row) => row.id === id);
+  if (!account) return;
+  if (action === 'rename') {
+    openDoubaoAccountDialog(account);
+    return;
+  }
+  if (action !== 'remove') return;
+  const epoch = PAGE_EPOCH.doubao;
+  if (!DOUBAO_ACCOUNT_PENDING || DOUBAO_ACCOUNT_PENDING.action !== 'remove'
+      || DOUBAO_ACCOUNT_PENDING.id !== id) {
+    DOUBAO_ACCOUNT_PENDING = { action: 'remove', id };
+    renderDoubaoAccounts(DOUBAO_DATA);
+    appendDoubaoLog('待确认：再次点击「确认删除」会从本机删除豆包账号「'
+      + (account.name || id) + '」', 'warn');
+    setTimeout(() => {
+      if (epoch === PAGE_EPOCH.doubao) {
+        DOUBAO_ACCOUNT_PENDING = null;
+        renderDoubaoAccounts(DOUBAO_DATA);
+      }
+    }, 8000);
+    return;
+  }
+  DOUBAO_ACCOUNT_PENDING = null;
+  renderDoubaoAccounts(DOUBAO_DATA);
+  setDoubaoBusy(true, '正在删除账号…');
+  call('doubao_account_action', 'remove', id, null)
+    .then((r) => {
+      if (epoch !== PAGE_EPOCH.doubao || pageMinimized('doubao')) return;
+      if (r && r.ok) {
+        appendDoubaoLog('账号「' + (account.name || id) + '」：'
+          + (r.report || '已删除'), 'ok');
+      } else {
+        appendDoubaoLog('删除账号失败：' + ((r && (r.error || r.report)) || '未知错误'), 'err');
+      }
+    })
+    .catch((e) => {
+      if (epoch !== PAGE_EPOCH.doubao || pageMinimized('doubao')) return;
+      appendDoubaoLog('删除账号调用失败：' + e, 'err');
+    })
+    .finally(() => {
+      if (epoch !== PAGE_EPOCH.doubao) return;
+      setDoubaoBusy(false);
+      refreshDoubao(true);
+    });
+}
+
+function openDoubaoAccountDialog(account) {
+  DOUBAO_EDIT_ID = account ? account.id : null;
+  const dialog = $('doubaoAccountDialog');
+  if (!dialog) return;
+  const editing = !!account;
+  const title = $('doubaoAccountTitle');
+  if (title) title.textContent = editing ? '重命名豆包账号' : '添加豆包账号';
+  const hint = $('doubaoAccountHint');
+  if (hint) {
+    hint.textContent = editing
+      ? '修改豆包账号备注名。Cookie 与设备标识不会在此处回显。'
+      : '粘贴 doubao.com 的 Cookie（至少包含 sessionid）；Cookie 会加密保存在本机，界面不会回显。';
+  }
+  const cookieField = $('doubaoCookieField');
+  if (cookieField) cookieField.hidden = editing;
+  const seedField = $('doubaoSeedField');
+  if (seedField) seedField.hidden = editing;
+  const cookie = $('doubaoCookie');
+  if (cookie) cookie.value = '';
+  const name = $('doubaoAccountName');
+  if (name) name.value = editing ? (account.name || '') : '';
+  const seed = $('doubaoSeed');
+  if (seed) seed.value = '';
+  const error = $('doubaoAccountError');
+  if (error) error.textContent = '';
+  const save = $('btnDoubaoAccountSave');
+  if (save) save.disabled = false;
+  dialog.showModal();
+  setTimeout(() => {
+    if (editing) { if (name) name.focus(); }
+    else if (cookie) cookie.focus();
+  }, 30);
+}
+
+function closeDoubaoAccountDialog() {
+  const dialog = $('doubaoAccountDialog');
+  if (dialog && dialog.open) dialog.close();
+  DOUBAO_EDIT_ID = null;
+}
+
+function setDoubaoFormBusy(formId, saveId, on, label) {
+  const form = $(formId);
+  const save = $(saveId);
+  if (form) {
+    form.querySelectorAll('input, textarea, button').forEach((el) => {
+      if (el !== save) el.disabled = on;
+    });
+  }
+  if (save) {
+    save.disabled = on;
+    if (on) {
+      save.dataset.label = save.textContent;
+      save.textContent = label || '保存中…';
+    } else if (save.dataset.label) {
+      save.textContent = save.dataset.label;
+      delete save.dataset.label;
+    }
+  }
+}
+
+async function submitDoubaoAccount(event) {
+  event.preventDefault();
+  const error = $('doubaoAccountError');
+  if (error) error.textContent = '';
+  const nameInput = $('doubaoAccountName');
+  const name = nameInput ? nameInput.value.trim() : '';
+
+  if (DOUBAO_EDIT_ID) {
+    if (!name) {
+      if (error) error.textContent = '请输入备注名';
+      if (nameInput) nameInput.focus();
+      return;
+    }
+    setDoubaoFormBusy('doubaoAccountForm', 'btnDoubaoAccountSave', true);
+    try {
+      const r = await call('doubao_account_action', 'rename', DOUBAO_EDIT_ID,
+        { name });
+      if (!r || !r.ok) {
+        if (error) error.textContent = (r && (r.error || r.report)) || '保存失败';
+        return;
+      }
+      appendDoubaoLog('账号已重命名为「' + name + '」', 'ok');
+      closeDoubaoAccountDialog();
+      refreshDoubao(true);
+    } catch (e) {
+      if (error) error.textContent = '调用失败：' + e;
+    } finally {
+      setDoubaoFormBusy('doubaoAccountForm', 'btnDoubaoAccountSave', false);
+    }
+    return;
+  }
+
+  const cookieInput = $('doubaoCookie');
+  const cookie = cookieInput ? cookieInput.value.trim() : '';
+  if (!cookie) {
+    if (error) error.textContent = '请粘贴包含 sessionid 的豆包 Cookie';
+    if (cookieInput) cookieInput.focus();
+    return;
+  }
+  const seedInput = $('doubaoSeed');
+  const seed = seedInput ? seedInput.value.trim() : '';
+  setDoubaoFormBusy('doubaoAccountForm', 'btnDoubaoAccountSave', true, '验证中…');
+  try {
+    const r = await call('doubao_account_action', 'add', null,
+      { cookie, name, seed });
+    if (!r || !r.ok) {
+      if (error) error.textContent = (r && (r.error || r.report)) || '添加失败';
+      return;
+    }
+    const account = r.account || {};
+    appendDoubaoLog('账号「' + (name || account.name || '新账号') + '」已添加', 'ok');
+    closeDoubaoAccountDialog();
+    refreshDoubao(true);
+  } catch (e) {
+    if (error) error.textContent = '调用失败：' + e;
+  } finally {
+    setDoubaoFormBusy('doubaoAccountForm', 'btnDoubaoAccountSave', false);
+  }
+}
+
+function renderDoubaoService(s) {
+  if (pageMinimized('doubao')) return;
+  DOUBAO_SERVICE = s || {};
+  const supported = DOUBAO_SERVICE.supported !== false;
+  const ok = DOUBAO_SERVICE.ok !== false;
+  const tasks = DOUBAO_SERVICE.tasks || [];
+  const task = tasks[0] || {};
+
+  const pill = $('dsvcState');
+  if (!pill) return;
+  let pillText = '未检测';
+  let pillKind = '';
+  if (!supported) {
+    pillText = '仅 Windows';
+    pillKind = 'warn';
+  } else if (!ok) {
+    pillText = '读取失败';
+    pillKind = 'err';
+  } else if (DOUBAO_SERVICE.running) {
+    pillText = '运行中';
+    pillKind = 'busy';
+  } else if (DOUBAO_SERVICE.installed && DOUBAO_SERVICE.enabled) {
+    pillText = '已启用';
+    pillKind = 'ok';
+  } else if (DOUBAO_SERVICE.installed) {
+    pillText = '已停用';
+    pillKind = 'warn';
+  } else {
+    pillText = '未安装';
+  }
+  pill.textContent = pillText;
+  pill.className = 'svc-pill ' + pillKind;
+
+  const summary = $('dsvcSummary');
+  if (summary) {
+    if (!supported) {
+      summary.textContent = '豆包计划任务使用 Windows 任务计划程序，当前平台不支持。';
+    } else if (!ok) {
+      summary.textContent = '状态读取失败：' + (DOUBAO_SERVICE.error || '未知错误');
+    } else if (!DOUBAO_SERVICE.installed) {
+      summary.textContent = '尚未安装 DoubaoDailyCheckin。点击「安装 / 修复」创建独立任务；'
+        + '默认从 08:10 起每天随机运行 8 次，不会改动其他平台的任务。';
+    } else if (DOUBAO_SERVICE.enabled) {
+      summary.textContent = 'DoubaoDailyCheckin 已启用'
+        + (DOUBAO_SERVICE.next_run ? '，下次运行 ' + DOUBAO_SERVICE.next_run : '') + '。';
+    } else {
+      summary.textContent = 'DoubaoDailyCheckin 已安装但被停用；点击「启用」恢复自动签到。';
+    }
+  }
+
+  syncServiceAlert('dsvcAlert', (supported && !ok) ? DOUBAO_SERVICE : null,
+    '读取豆包计划任务状态');
+
+  const box = $('dsvcTasks');
+  if (box) {
+    box.innerHTML = '';
+    tasks.forEach((t) => box.appendChild(makeServiceNode(t)));
+  }
+
+  const log = $('dsvcLog');
+  if (log) {
+    if (DOUBAO_SERVICE.log && DOUBAO_SERVICE.log.line) {
+      log.textContent = '最近日志 ' + (DOUBAO_SERVICE.log.at || '') + ' · '
+        + DOUBAO_SERVICE.log.line;
+      log.title = (DOUBAO_SERVICE.log.path || '') + '\n' + DOUBAO_SERVICE.log.line;
+    } else {
+      log.textContent = '';
+      log.title = '';
+    }
+  }
+
+  let taskText = '—';
+  let taskHint = '未检测';
+  if (!supported) {
+    taskText = '仅 Windows';
+    taskHint = '计划任务管理不可用';
+  } else if (!ok) {
+    taskText = '读取失败';
+    taskHint = DOUBAO_SERVICE.error || '';
+  } else if (!task.installed) {
+    taskText = '未安装';
+    taskHint = '点击「安装 / 修复」创建 DoubaoDailyCheckin';
+  } else if (task.state === 'Running') {
+    taskText = '运行中';
+    taskHint = '上次 ' + (task.last_run || '尚未运行');
+  } else if (task.enabled) {
+    taskText = '已启用';
+    taskHint = task.next_run ? '下次 ' + task.next_run : '等待调度';
+  } else {
+    taskText = '已停用';
+    taskHint = '点击「启用」恢复自动签到';
+  }
+  setCard('dTask', 'dTaskHint', taskText, taskHint);
+
+  const installed = !!DOUBAO_SERVICE.installed_count;
+  const anyEnabled = tasks.some((t) => t.installed && t.enabled);
+  const canUse = supported && ok && !DOUBAO_SVC_BUSY;
+  const setBtn = (id, disabled) => {
+    const b = $(id);
+    if (b) b.disabled = disabled;
+  };
+  setBtn('btnDSvcInstall', !canUse);
+  setBtn('btnDSvcEnable', !canUse || !installed || !!DOUBAO_SERVICE.enabled);
+  setBtn('btnDSvcDisable', !canUse || !installed || !anyEnabled);
+  setBtn('btnDSvcRun', !canUse || !installed || !anyEnabled);
+  setBtn('btnDSvcStop', !canUse || !DOUBAO_SERVICE.running);
+  setBtn('btnDSvcUninstall', !canUse || !installed);
+  setBtn('btnDSvcRefresh', DOUBAO_SVC_BUSY);
+}
+
+function setDoubaoServiceBusy(on) {
+  if (pageMinimized('doubao')) return;
+  DOUBAO_SVC_BUSY = on;
+  const pill = $('dsvcState');
+  if (pill && on) {
+    pill.textContent = '处理中…';
+    pill.className = 'svc-pill busy';
+  }
+  Object.keys(DOUBAO_SVC_BUTTONS).forEach((key) => {
+    if (!on) return;
+    const b = $(DOUBAO_SVC_BUTTONS[key]);
+    if (b) b.disabled = true;
+  });
+  const refresh = $('btnDSvcRefresh');
+  if (refresh) refresh.disabled = on;
+  if (!on) renderDoubaoService(DOUBAO_SERVICE || {});
+}
+
+function resetDoubaoSvcPending() {
+  if (!DOUBAO_SVC_PENDING) return;
+  const btn = $(DOUBAO_SVC_BUTTONS[DOUBAO_SVC_PENDING]);
+  if (btn) {
+    btn.classList.remove('confirm');
+    if (btn.dataset.label) {
+      btn.textContent = btn.dataset.label;
+      delete btn.dataset.label;
+    }
+  }
+  DOUBAO_SVC_PENDING = null;
+}
+
+function doubaoServiceAction(action) {
+  if (DOUBAO_SVC_BUSY || pageMinimized('doubao')) return;
+  const btn = $(DOUBAO_SVC_BUTTONS[action]);
+  if (!btn) return;
+  const epoch = PAGE_EPOCH.doubao;
+  const label = DOUBAO_SVC_ACTION_LABEL[action] || action;
+
+  if (DOUBAO_SVC_CONFIRM[action] && DOUBAO_SVC_PENDING !== action) {
+    resetDoubaoSvcPending();
+    DOUBAO_SVC_PENDING = action;
+    if (!btn.dataset) btn.dataset = {};
+    btn.dataset.label = btn.textContent;
+    btn.classList.add('confirm');
+    btn.textContent = '确认' + label + '？';
+    appendDoubaoLog('待确认：' + label + ' 豆包计划任务（再次点击按钮执行）', 'warn');
+    setTimeout(() => {
+      if (epoch === PAGE_EPOCH.doubao && DOUBAO_SVC_PENDING) resetDoubaoSvcPending();
+    }, 8000);
+    return;
+  }
+
+  resetDoubaoSvcPending();
+  setDoubaoServiceBusy(true);
+  appendDoubaoLog('豆包计划任务：' + label + '…', 'cmd');
+  call('doubao_service_action', action)
+    .then((r) => {
+      if (epoch !== PAGE_EPOCH.doubao || pageMinimized('doubao')) return;
+      if (r && r.ok) {
+        setServiceAlert('dsvcAlert', null);
+        appendDoubaoLog('豆包计划任务：' + (r.message || (label + '完成')), 'ok');
+      } else {
+        setServiceAlert('dsvcAlert', r || { ok: false, error: '操作失败' });
+        appendDoubaoLog('豆包计划任务：'
+          + ((r && (r.error || r.message)) || '操作失败'), 'err');
+      }
+      if (r && r.status) renderDoubaoService(r.status);
+      else return refreshDoubaoService(true);
+    })
+    .catch((e) => {
+      if (epoch !== PAGE_EPOCH.doubao || pageMinimized('doubao')) return;
+      setServiceAlert('dsvcAlert', { ok: false, error: '调用后台失败：' + e,
+        code: 'ipc-failed' });
+      appendDoubaoLog('豆包计划任务调用失败：' + e, 'err');
+    })
+    .finally(() => {
+      if (epoch !== PAGE_EPOCH.doubao) return;
+      DOUBAO_SVC_BUSY = false;
+      refreshDoubaoService(true).finally(() => setDoubaoServiceBusy(false));
+    });
+}
+
+function refreshDoubaoService(silent) {
+  if (pageMinimized('doubao') || DOUBAO_SVC_BUSY || DOUBAO_SVC_REFRESHING) {
+    return Promise.resolve();
+  }
+  DOUBAO_SVC_REFRESHING = true;
+  const epoch = PAGE_EPOCH.doubao;
+  const seq = ++DOUBAO_SVC_SEQ;
+  const btn = $('btnDSvcRefresh');
+  if (btn) btn.disabled = true;
+  return call('doubao_service_status')
+    .then((s) => {
+      if (epoch !== PAGE_EPOCH.doubao || seq !== DOUBAO_SVC_SEQ) return;
+      if (pageMinimized('doubao')) return;
+      renderDoubaoService(s);
+      if (!silent && s && s.ok === false) {
+        appendDoubaoLog('读取豆包计划任务失败：' + (s.error || '未知错误'), 'err');
+      }
+    })
+    .catch((e) => {
+      if (epoch !== PAGE_EPOCH.doubao || seq !== DOUBAO_SVC_SEQ) return;
+      if (pageMinimized('doubao')) return;
+      renderDoubaoService({ supported: true, ok: false, error: String(e), tasks: [] });
+      appendDoubaoLog('读取豆包计划任务异常：' + e, 'err');
+    })
+    .finally(() => {
+      if (epoch !== PAGE_EPOCH.doubao) return;
+      DOUBAO_SVC_REFRESHING = false;
+      if (seq === DOUBAO_SVC_SEQ) {
+        const refresh = $('btnDSvcRefresh');
+        if (refresh) refresh.disabled = DOUBAO_SVC_BUSY;
+      }
+    });
+}
+
+function scheduleDoubaoServicePoll() {
+  if (DOUBAO_SVC_TIMER) clearPageTimer(DOUBAO_SVC_TIMER);
+  DOUBAO_SVC_TIMER = null;
+  if (pageMinimized('doubao')) return;
+  const epoch = PAGE_EPOCH.doubao;
+  const delay = (DOUBAO_SERVICE && DOUBAO_SERVICE.running) ? 20000 : 180000;
+  DOUBAO_SVC_TIMER = setTimeout(() => {
+    DOUBAO_SVC_TIMER = null;
+    if (epoch !== PAGE_EPOCH.doubao || pageMinimized('doubao')) return;
+    if (document.hidden || CURRENT_PAGE !== 'doubao') {
+      scheduleDoubaoServicePoll();
+      return;
+    }
+    refreshDoubaoService(true).finally(scheduleDoubaoServicePoll);
+  }, delay);
+}
+
 /* ---------- 存活心跳 ---------- */
 
 // 每 5 秒一次，等上一次 Promise 落地后才排下一次。UI 线程或 WebView2
@@ -7277,6 +9591,12 @@ function scheduleIntegrationPrefetch(info) {
   if (info && info.signin_exists) {
     jobs.push({ key: 'WorkBuddy AI 版', page: 'workbuddy-ai', run: ensureWbai });
   }
+  if (info && info.minimax_exists) {
+    jobs.push({ key: 'MiniMax Code', page: 'minimax', run: ensureMinimax });
+  }
+  if (info && info.doubao_exists) {
+    jobs.push({ key: '豆包', page: 'doubao', run: ensureDoubao });
+  }
   if (!jobs.length) return;
 
   let index = 0;
@@ -7406,6 +9726,18 @@ async function boot(api) {
     wbaiSetDot('exception', '缺少 signin.py，WorkBuddy AI 版监控不可用');
     setWbaiAvailability(false);
   }
+  if (!info.minimax_exists) {
+    minimaxSetDot('exception', '缺少 minimax_signin.py，MiniMax 监控不可用');
+    setMinimaxAvailability(false);
+    appendLog('未找到 minimax_signin.py，MiniMax 监控页不可用。'
+      + '请把脚本放到 exe 同目录。', 'warn');
+  }
+  if (!info.doubao_exists) {
+    doubaoSetDot('exception', '缺少 doubao_signin.py，豆包监控不可用');
+    setDoubaoAvailability(false);
+    appendLog('未找到 doubao_signin.py，豆包监控页不可用。'
+      + '请把脚本放到 exe 同目录。', 'warn');
+  }
 
   // 缓存只是"先有个数看"，真实数据以各区块自己的查询为准（见上）。
   // Qoder / Trae 由 scheduleIntegrationPrefetch() 在空闲时自动预取；
@@ -7509,6 +9841,46 @@ function bindTraePage() {
   }
   bindPageClick('btnTSvcRefresh', () => refreshTraeService(false));
   bindPageServiceButtons(TRAE_SVC_BUTTONS, traeServiceAction);
+}
+
+function bindMinimaxPage() {
+  bindPageClick('btnMinimaxRefresh', () => refreshMinimax(false));
+  bindPageClick('btnMinimaxAccountRefresh', () => refreshMinimax(false));
+  bindPageClick('btnMinimaxClaim', minimaxClaim);
+  bindPageClick('btnMinimaxLogClear', () => {
+    const box = $('minimaxLog');
+    if (box) box.innerHTML = '';
+    const at = $('minimaxLogAt');
+    if (at) at.textContent = '显示已清空';
+  });
+  bindPageClick('btnMSvcRefresh', () => refreshMinimaxService(false));
+  bindPageServiceButtons(MINIMAX_SVC_BUTTONS, minimaxServiceAction);
+}
+
+function bindDoubaoPage() {
+  bindPageClick('btnDoubaoRefresh', () => refreshDoubao(false));
+  bindPageClick('btnDoubaoCheckin', doubaoCheckin);
+  bindPageClick('btnDoubaoImport', (e) => doubaoImport(e && e.currentTarget));
+  bindPageClick('btnDoubaoAdd', () => openDoubaoAccountDialog(null));
+  bindPageClick('btnDoubaoAccountsRefresh', () => refreshDoubao(false));
+  bindPageClick('btnDoubaoLogClear', () => {
+    const box = $('doubaoLog');
+    if (box) box.innerHTML = '';
+    const at = $('doubaoLogAt');
+    if (at) at.textContent = '显示已清空';
+  });
+  const accounts = $('doubaoAccounts');
+  if (accounts) {
+    bindOnce(accounts, 'click', (e) => {
+      if (pageMinimized('doubao')) return;
+      const btn = e && e.target && typeof e.target.closest === 'function'
+        ? e.target.closest('[data-doubao-action]') : null;
+      if (!btn || btn.disabled || !btn.dataset) return;
+      doubaoAccountAction(btn.dataset.doubaoAction, btn.dataset.doubaoId);
+    });
+  }
+  bindPageClick('btnDSvcRefresh', () => refreshDoubaoService(false));
+  bindPageServiceButtons(DOUBAO_SVC_BUTTONS, doubaoServiceAction);
 }
 
 function bindWbaiPage() {
@@ -7692,6 +10064,17 @@ function bindGlobalControls() {
   if (settingsDialog) {
     bindOnce(settingsDialog, 'click', (e) => {
       if (e && e.target === settingsDialog) closeTraeSettings();
+    });
+  }
+  // 豆包账号对话框同样位于 <main> 之外。
+  const doubaoForm = $('doubaoAccountForm');
+  if (doubaoForm) bindOnce(doubaoForm, 'submit', submitDoubaoAccount);
+  bindPageClick('btnDoubaoAccountClose', closeDoubaoAccountDialog);
+  bindPageClick('btnDoubaoAccountCancel', closeDoubaoAccountDialog);
+  const doubaoDialog = $('doubaoAccountDialog');
+  if (doubaoDialog) {
+    bindOnce(doubaoDialog, 'click', (e) => {
+      if (e && e.target === doubaoDialog) closeDoubaoAccountDialog();
     });
   }
 

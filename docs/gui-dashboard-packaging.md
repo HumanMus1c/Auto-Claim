@@ -23,8 +23,8 @@ REPO  = os.path.dirname(DASHBOARD)     # 仓库根：signin.py 在这里
 |---|---|
 | `Analysis` 入口 | **绝对路径**。曾用相对 `'app.py'`，在别的 cwd 下执行会解析到错误文件，打出来的 exe 跑旧代码且不报错 |
 | `pathex` | `[HERE, REPO]`。仓库根必须在里面，否则 PyInstaller 找不到 `signin.py`，也就不会分析它内部的 import |
-| `hiddenimports` | `win_theme`、`win_title`、`win_guard`、`win_icon`、`signin`、`client_launcher`、`plistlib`、`ntpath`、`winreg`、`webview.platforms.edgechromium`、`webview.platforms.winforms`、`clr`、`pythonnet` |
-| `datas` | 逐文件列出 assets，并跳过 `run.log` / `debug.log`；`win_theme.py` / `win_title.py` / `win_guard.py` / `win_service.py` / `win_icon.py` 以数据文件放在包根 |
+| `hiddenimports` | `win_theme`、`win_title`、`win_guard`、`win_icon`、`win_geometry`、`schedule_jitter`、`idle_trigger`、`signin`、`client_launcher`、`plistlib`、`ntpath`、`winreg`、`sqlite3`、`webbrowser`、`webview.platforms.edgechromium`、`webview.platforms.winforms`、`clr`、`pythonnet` |
+| `datas` | 逐文件列出 assets，并跳过 `run.log` / `debug.log`；`win_theme.py` / `win_title.py` / `win_guard.py` / `win_service.py` / `schedule_jitter.py` / `idle_trigger.py` / `win_icon.py` / `win_geometry.py` 以数据文件放在包根 |
 | `excludes` | `tkinter`、`unittest`、`pydoc_data`、`matplotlib`、`numpy`、`scipy`、`pandas`、`kivy`、`sdl2`、`OpenGL` |
 | `console` | `False`（`--windowed`），不弹终端窗口 |
 
@@ -36,7 +36,7 @@ REPO  = os.path.dirname(DASHBOARD)     # 仓库根：signin.py 在这里
 ModuleNotFoundError: No module named 'plistlib'
 ```
 
-同理，`signin.py` / `qoder_signin.py` / `trae_signin.py` 在 `silent` 模式下会 import `client_launcher`；后两者按路径加载，静态分析同样看不到，因此它也必须在 `hiddenimports` 中声明。
+同理，`signin.py` / `qoder_signin.py` / `trae_signin.py` / `minimax_signin.py` / `doubao_signin.py` 在 `silent` 模式下会 import `client_launcher` 与 `idle_trigger`；它们按路径加载，静态分析同样看不到，因此也必须在 `hiddenimports` 中声明。`trae_signin.py` / `doubao_signin.py` 还需要 `sqlite3`，`minimax_signin.py` 的设备码登录需要 `webbrowser`，只多这几个标准库 / 标准模块依赖。`minimax_signin.py` 与 `doubao_signin.py` 和 `trae_signin.py` 一样不放进 `datas`，而是与 exe 并排放在仓库根目录由路径加载。
 
 ### 为什么打包时要跳过运行时日志
 
@@ -57,12 +57,12 @@ datas = [
 
 | 阶段 | 检查 | 工具 |
 |---|---|---|
-| 打包前 | `app.py` / `win_guard.py` / `trae_signin.py` / `client_launcher.py` 语法 | `python -m py_compile` |
+| 打包前 | `app.py` / `win_guard.py` / `trae_signin.py` / `minimax_signin.py` / `doubao_signin.py` / `client_launcher.py` 语法 | `python -m py_compile` |
 | 打包前 | `app.js` 语法 | `node --check` |
-| 打包前 | 前端事件回归（命令完成不清空无关数据，本地测试脚本存在时） | `test_status_event.js`、`test_side_dots.js` |
+| 打包前 | 前端事件回归（命令完成不清空无关数据，本地测试脚本存在时） | `test_status_event.js`、`test_side_dots.js`、`test_service_alert.js` |
 | 打包前 | 函数体内重复代码 / 语法 | `check_dup.py`（AST） |
 | 打包前 | 样式表关键选择器齐全 | `check_css.py` |
-| 打包前 | 冻结路径 / 单实例 / 原生图标 | `test_locate_signin.py`、`test_win_guard.py`、`test_win_icon.py` |
+| 打包前 | 冻结路径 / 单实例 / 原生图标 / 计划任务 / 各平台后端 | `test_locate_signin.py`、`test_win_guard.py`、`test_win_service.py`、`test_win_icon.py`、`test_win_geometry.py`、`test_trae_backend.py`、`test_minimax_backend.py`、`test_doubao_backend.py`、`test_data_dir.py`、`test_service_recovery.py`、`test_schedule_jitter.py`、`test_idle_trigger.py`、`test_console_policy.py` |
 | 打包 | PyInstaller | `--clean --noconfirm` |
 | 打包后 | exe 里确实是本版代码 | `verify_exe.py` |
 | 打包后 | 资源与本地逐字节一致 | `verify_assets.py` |
@@ -117,4 +117,4 @@ ENV = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
 Auto-Claim-dashboard.exe    约 15.0 MB    2026-10-20 12:07
 ```
 
-参照 `signin.py` 放在仓库根目录，可单独拷走（同目录需有 `signin.py`）。
+参照 `signin.py` 放在仓库根目录，可单独拷走（同目录需有 `signin.py`；使用 Qoder CN / Trae / MiniMax Code / 豆包页面或计划任务时，还需对应的 `qoder_signin.py` / `trae_signin.py` / `minimax_signin.py` / `doubao_signin.py`）。

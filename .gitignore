@@ -31,6 +31,10 @@ accounts/
 # Trae 多账号签到日志（包含账号 ID / 状态，不含 Token 原文）
 trae_signin.log
 
+# MiniMax Code / 豆包每日签到日志（不含 Token / Cookie 原文）
+minimax_signin.log
+doubao_signin.log
+
 # 本地「定时拉取 + 重新编译」计划任务（纯本地自动化，不随仓库分发）
 # 脚本、任务 XML、注册脚本与日志现在住在 %LOCALAPPDATA%\AutoClaimUpdater\，
 # 仓库只是被拉取/被构建的目标；下面仍显式忽略，防止旧副本或误拷回被提交。
@@ -52,3 +56,8 @@ test_*.js
 !dashboard/webview/test_idle_trigger.py
 !dashboard/webview/test_trae_backend.py
 !dashboard/webview/test_console_policy.py
+!dashboard/webview/test_minimax_backend.py
+!dashboard/webview/test_doubao_backend.py
+# 根目录平台脚本回归测试（README 的 unittest discover 会跑）
+!tests/test_minimax_signin.py
+!tests/test_doubao_signin.py

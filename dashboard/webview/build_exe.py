@@ -65,9 +65,11 @@ def pre_checks():
                         os.path.join(HERE, "app.py"),
                         os.path.join(DASHBOARD, "win_guard.py"),
                         os.path.join(REPO, "trae_signin.py"),
+                        os.path.join(REPO, "minimax_signin.py"),
+                        os.path.join(REPO, "doubao_signin.py"),
                         os.path.join(REPO, "client_launcher.py")])
     if r != 0:
-        failed.append("app.py、win_guard.py、trae_signin.py 或 client_launcher.py 语法错误")
+        failed.append("app.py、win_guard.py、trae_signin.py、minimax_signin.py、doubao_signin.py 或 client_launcher.py 语法错误")
 
     js = os.path.join(HERE, "assets", "app.js")
     if run("JS 语法检查", ["node", "--check", js]) != 0:
@@ -94,6 +96,7 @@ def pre_checks():
     # 「本地测试不存在」把打包整条链路搞挂。
     modules = ["test_locate_signin", "test_win_guard", "test_win_service",
                "test_win_icon", "test_win_geometry", "test_trae_backend",
+               "test_minimax_backend", "test_doubao_backend",
                "test_data_dir", "test_service_recovery",
                "test_schedule_jitter", "test_idle_trigger",
                "test_console_policy"]

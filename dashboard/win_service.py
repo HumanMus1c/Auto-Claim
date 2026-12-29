@@ -167,12 +167,46 @@ TRAE_TASKS = (
 TRAE_TASK_BY_NAME = {item["name"]: item for item in TRAE_TASKS}
 TRAE_TASK_NAMES = tuple(TRAE_TASK_BY_NAME)
 
+# MiniMax Code / 豆包各自一个独立任务，触发点由对应 trigger_times() 展开。
+MINIMAX_TASKS = (
+    {
+        "name": "MinimaxDailyCheckin",
+        "label": "每日签到",
+        "when": "每天 8 次",
+        "forward": True,
+        "fallback": True,
+        "what": "查询并领取 MiniMax Code 每日签到积分",
+        "action": "silent",
+        "minutes": 10,
+        "description": "MiniMax Code daily checkin (silent, zero token)",
+    },
+)
+MINIMAX_TASK_BY_NAME = {item["name"]: item for item in MINIMAX_TASKS}
+MINIMAX_TASK_NAMES = tuple(MINIMAX_TASK_BY_NAME)
+
+DOUBAO_TASKS = (
+    {
+        "name": "DoubaoDailyCheckin",
+        "label": "每日签到",
+        "when": "每天 8 次",
+        "forward": True,
+        "fallback": True,
+        "what": "豆包多账号每日签到",
+        "action": "silent",
+        "minutes": 10,
+        "description": "Doubao multi-account daily checkin (silent, zero token)",
+    },
+)
+DOUBAO_TASK_BY_NAME = {item["name"]: item for item in DOUBAO_TASKS}
+DOUBAO_TASK_NAMES = tuple(DOUBAO_TASK_BY_NAME)
+
 # 睡眠倒计时里的随机点只挂在每个模块的「主任务」上：WorkBuddy 的两个任务
 # 会同时被空闲触发（同一个空闲事件），两个都排点就会变成 6 次；让签到任务
 # 排、轮询任务只保留每日时刻。主任务被停用时最多没有这 2 个补跑点，签到本身
 # 仍由每日时刻兜底。
 IDLE_PLANNERS = ("WorkBuddyAutoSignin", "WorkBuddyAIAutoSignin",
-                 "QoderDailyCredits", "TraeDailyCheckin")
+                 "QoderDailyCredits", "TraeDailyCheckin",
+                 "MinimaxDailyCheckin", "DoubaoDailyCheckin")
 
 # 主触发点之后的小时偏移。间隔控制在 1~2 小时：睡眠错过一两个点也能在醒来
 # 后一小时内补上，不依赖 StartWhenAvailable 的「只补最近一次」。
@@ -181,6 +215,10 @@ TRAE_OFFSETS = (0, 1, 3, 5, 7, 9, 11, 13)
 # Qoder 活动按 UTC+8 每天 10:00 刷新，刷新前签了也领不到，所以基准点从
 # 刷新 +5 分钟开始往后再排 7 次。刷新有硬门槛，只做正向浮动、绝不提前。
 QODER_OFFSETS = (0, 1, 3, 5, 7, 9, 11, 13)
+
+# MiniMax Code / 豆包每日零点重置，默认从早间开始按同样的间隔铺到晚上。
+MINIMAX_OFFSETS = (0, 1, 3, 5, 7, 9, 11, 13)
+DOUBAO_OFFSETS = (0, 1, 3, 5, 7, 9, 11, 13)
 
 ACTIONS = ("enable", "disable", "run", "stop", "uninstall")
 
@@ -273,13 +311,14 @@ SERVICE_HINTS = {
     "timeout": "PowerShell 操作超时。请稍后重试；若反复超时，检查安全软件是否拖慢系统，"
                "并到「任务计划程序」里手动确认同名任务的状态。",
     "target-missing": "计划任务要运行的程序或脚本不在预期位置。请确认控制台 exe "
-                      "与 signin.py / qoder_signin.py / trae_signin.py 放在同一目录。",
+                      "与 signin.py / qoder_signin.py / trae_signin.py / "
+                      "minimax_signin.py / doubao_signin.py 放在同一目录。",
     "verify-failed": "任务写入后回读失败。请在「任务计划程序」中查看同名任务是否被"
                      "安全软件锁定或已被删除，然后重试。",
     "ps-failed": "PowerShell 执行失败。请展开「详情」查看原始报错；"
                  "常见原因是同名任务被其他程序占用或受系统策略限制。",
     "file-missing": "缺少脚本文件。请确认控制台 exe 与 signin.py / qoder_signin.py / "
-                    "trae_signin.py 放在同一目录。",
+                    "trae_signin.py / minimax_signin.py / doubao_signin.py 放在同一目录。",
     "unsupported": "计划任务只能注册在 Windows 上；当前系统不支持，"
                    "请在 Windows 机器上使用控制台。",
     "unknown": "请展开「详情」复制报错内容后重试；仍失败可到 GitHub 提交 issue。",
@@ -943,6 +982,53 @@ def trae_trigger_times(primary="08:05", jitter=True):
                                         forward=True)
 
 
+def _expand_trigger_times(primary, offsets, default, task_name, jitter):
+    try:
+        base = datetime.datetime.strptime(str(primary or default)[:5],
+                                          "%H:%M")
+    except ValueError:
+        base = datetime.datetime.strptime(default, "%H:%M")
+    times = []
+    for offset in offsets:
+        moment = base + datetime.timedelta(hours=offset)
+        times.append(moment.strftime("%H:%M"))
+    if not jitter:
+        return times
+    return schedule_jitter.jitter_times(times, task_name, forward=True)
+
+
+def minimax_trigger_times(primary="08:05", jitter=True):
+    """把 MiniMax Code 的起始时间展开成 8 个本机触发时间。"""
+    return _expand_trigger_times(primary, MINIMAX_OFFSETS, "08:05",
+                                 MINIMAX_TASKS[0]["name"], jitter)
+
+
+def doubao_trigger_times(primary="08:10", jitter=True):
+    """把豆包的起始时间展开成 8 个本机触发时间。"""
+    return _expand_trigger_times(primary, DOUBAO_OFFSETS, "08:10",
+                                 DOUBAO_TASKS[0]["name"], jitter)
+
+
+def minimax_status(log_path=None):
+    """读取 MinimaxDailyCheckin 任务的安装、启用、运行与最近执行信息。"""
+    return status(log_path, MINIMAX_TASKS)
+
+
+def minimax_action(verb):
+    """只操作 MinimaxDailyCheckin，不触碰其它模块的任务。"""
+    return action(verb, MINIMAX_TASKS)
+
+
+def doubao_status(log_path=None):
+    """读取 DoubaoDailyCheckin 任务的安装、启用、运行与最近执行信息。"""
+    return status(log_path, DOUBAO_TASKS)
+
+
+def doubao_action(verb):
+    """只操作 DoubaoDailyCheckin，不触碰其它模块的任务。"""
+    return action(verb, DOUBAO_TASKS)
+
+
 # python.org 安装器必写的位置；非默认目录安装也能从这里找到
 _PY_REGISTRY = (
     r"SOFTWARE\Python\PythonCore",
@@ -1242,6 +1328,36 @@ def install_trae(signin_path, base_times=None, times=None, pythonw=None,
     return result
 
 
+def install_minimax(signin_path, base_times=None, times=None, pythonw=None,
+                    workdir=None, runner=None, runner_args=None):
+    """注册/修复 MinimaxDailyCheckin，并回读确认。"""
+    base = list(base_times or minimax_trigger_times(jitter=False))
+    if times is None:
+        times = schedule_jitter.jitter_times(
+            base, MINIMAX_TASKS[0]["name"], forward=True)
+    result = _install_single_task(
+        "minimax_signin.py", signin_path, MINIMAX_TASKS[0], times,
+        pythonw=pythonw, runner=runner, runner_args=runner_args,
+        workdir=workdir)
+    remember_base("minimax", {MINIMAX_TASKS[0]["name"]: base})
+    return result
+
+
+def install_doubao(signin_path, base_times=None, times=None, pythonw=None,
+                   workdir=None, runner=None, runner_args=None):
+    """注册/修复 DoubaoDailyCheckin，并回读确认。"""
+    base = list(base_times or doubao_trigger_times(jitter=False))
+    if times is None:
+        times = schedule_jitter.jitter_times(
+            base, DOUBAO_TASKS[0]["name"], forward=True)
+    result = _install_single_task(
+        "doubao_signin.py", signin_path, DOUBAO_TASKS[0], times,
+        pythonw=pythonw, runner=runner, runner_args=runner_args,
+        workdir=workdir)
+    remember_base("doubao", {DOUBAO_TASKS[0]["name"]: base})
+    return result
+
+
 # ---------------------------------------------------------------------------
 # 触发时刻的随机重排
 # ---------------------------------------------------------------------------
@@ -1271,6 +1387,8 @@ RESHUFFLE_TABLES = {
     "workbuddy-ai": AI_TASKS,
     "qoder": QODER_TASKS,
     "trae": TRAE_TASKS,
+    "minimax": MINIMAX_TASKS,
+    "doubao": DOUBAO_TASKS,
 }
 
 
@@ -1540,6 +1658,10 @@ def _base_times_for(kind, spec):
         return qoder_trigger_times(jitter=False)
     if kind == "trae":
         return trae_trigger_times(jitter=False)
+    if kind == "minimax":
+        return minimax_trigger_times(jitter=False)
+    if kind == "doubao":
+        return doubao_trigger_times(jitter=False)
     return None
 
 
@@ -1709,7 +1831,8 @@ def _append_console_log(text, data_dir=None):
 # 需要结构化字段。日志仍然照写，两边不冲突。
 
 ALERT_FILENAME = "service-alert.json"
-ALERT_KINDS = ("workbuddy", "workbuddy-ai", "qoder", "trae")
+ALERT_KINDS = ("workbuddy", "workbuddy-ai", "qoder", "trae",
+               "minimax", "doubao")
 ALERT_REPORT_LIMIT = 800       # 单条原文上限，避免整份响应写进文件
 
 # 界面会直接显示的字段。其余（账号列表、原始 payload）一律不落盘。

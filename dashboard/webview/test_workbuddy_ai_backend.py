@@ -1019,7 +1019,8 @@ class AppDesktopAndServiceTest(WorkBuddyAITestBase):
              mock.patch.object(app, "_registry_installs", return_value=[]):
             data = api.bootstrap()
         self.assertEqual(set(data["desktop"]),
-                         {"workbuddy", "workbuddy-ai", "qoder", "trae"})
+                         {"workbuddy", "workbuddy-ai", "qoder", "trae",
+                          "minimax", "doubao"})
         self.assertEqual(data["desktop"]["workbuddy"]["running"], True)
         self.assertEqual(data["desktop"]["workbuddy-ai"]["running"], False)
         self.assertEqual(data["desktop"]["workbuddy-ai"]["installed"], False)
@@ -1061,21 +1062,24 @@ class AppDesktopAndServiceTest(WorkBuddyAITestBase):
 
     def test_bootstrap_desktop_icons_map_all_platforms(self):
         api = app.Api(initial_theme={"dark": False, "accent": [1, 2, 3]})
+        kinds = {"workbuddy", "workbuddy-ai", "qoder", "trae",
+                 "minimax", "doubao"}
         icons = {
             "workbuddy": "data:image/png;base64,W",
             "workbuddy-ai": None,
             "qoder": "data:image/png;base64,Q",
             "trae": None,
+            "minimax": None,
+            "doubao": None,
         }
         with mock.patch.object(app, "_process_images", return_value=set()), \
              mock.patch.object(app, "_registry_installs", return_value=[]), \
              mock.patch.object(app, "_desktop_icon",
                                side_effect=lambda kind: icons[kind]) as icon:
             data = api.bootstrap()
-        self.assertEqual(set(data["desktop_icons"]),
-                         {"workbuddy", "workbuddy-ai", "qoder", "trae"})
+        self.assertEqual(set(data["desktop_icons"]), kinds)
         self.assertEqual(data["desktop_icons"], icons)
-        self.assertEqual(icon.call_count, 4)
+        self.assertEqual(icon.call_count, len(kinds))
         self.assertEqual({call.args[0] for call in icon.call_args_list},
                          set(icons))
         for item in data["desktop"].values():

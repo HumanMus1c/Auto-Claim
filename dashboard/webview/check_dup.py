@@ -25,6 +25,8 @@ BENIGN = {
     "if _SIGNIN_MODULE is not None:", "return _SIGNIN_MODULE",
     "if _QODER_MODULE is not None:", "return _QODER_MODULE",
     "if _TRAE_MODULE is not None:", "return _TRAE_MODULE",
+    "if _MINIMAX_MODULE is not None:", "return _MINIMAX_MODULE",
+    "if _DOUBAO_MODULE is not None:", "return _DOUBAO_MODULE",
 }
 
 

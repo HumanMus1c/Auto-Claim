@@ -813,7 +813,7 @@ function testEnsureRefreshesStalePageData() {
 function testPlanTaskHeadingAndTraeOrder() {
   const html = fs.readFileSync(INDEX, 'utf8');
   const headings = Array.from(html.matchAll(/<h2>([^<]+)<\/h2>/g), (m) => m[1]);
-  assert.strictEqual(headings.filter((x) => x === '计划任务').length, 4);
+  assert.strictEqual(headings.filter((x) => x === '计划任务').length, 6);
   assert.ok(!headings.includes('脚本服务'));
   assert.ok(!headings.includes('Qoder 计划任务'));
   assert.ok(!headings.includes('Trae 计划任务'));
@@ -1933,7 +1933,7 @@ const tests = [
   ['Trae 顶部剩余积分完整显示', testTraeRemainingSummaryShowsWholeCredits],
   ['启动后自动预取 Qoder 与 Trae', testStartupPrefetchQueuesBothPages],
   ['页面数据过期后切页静默补拉', testEnsureRefreshesStalePageData],
-  ['四个计划任务标题一致且 Trae 卡片位于账号下方', testPlanTaskHeadingAndTraeOrder],
+  ['六个计划任务标题一致且 Trae 卡片位于账号下方', testPlanTaskHeadingAndTraeOrder],
   ['Trae 导入/添加账号位于账号标题栏', testTraeAccountHeaderActions],
   ['WorkBuddy/Qoder 导入账号位于账号标题栏', testWbAndQoderAccountHeaderImports],
   ['AI 版侧边栏和独立页面结构齐全', testWbaiStaticMarkup],

@@ -45,21 +45,25 @@ hidden = [
     'win_geometry',
     # win_service 里 import 的随机时间模块，同样不在 pathex 上
     'schedule_jitter',
-    # 空闲补跑去重：win_service / signin / qoder / trae 都会在函数体内 import
+    # 空闲补跑去重：win_service / signin / qoder / trae / minimax / doubao
+    # 都会在函数体内 import
     'idle_trigger',
     # app.py 走 _load_signin() 按路径加载 signin.py，没有字面量 import，
     # 静态分析看不到它——必须显式声明，否则它内部的依赖
     # （plistlib / ntpath / winreg）一个都不会被打包。
     'signin',
-    # signin / qoder_signin / trae_signin 都会在 silent 模式下 import 它；
-    # 后两者按路径加载，静态分析看不到。
+    # signin / qoder_signin / trae_signin / minimax_signin 都会在 silent
+    # 模式下 import 它；后三者按路径加载，静态分析看不到。
     'client_launcher',
     'plistlib',
     'ntpath',
     'winreg',
-    # trae_signin.py 同样按路径加载，静态分析不到；它依赖 sqlite3
-    # 扩展模块，不声明会在冻结后报 ModuleNotFoundError: sqlite3。
+    # trae_signin.py / doubao_signin.py 同样按路径加载，静态分析不到；
+    # 它们依赖 sqlite3 扩展模块，不声明会在冻结后报 ModuleNotFoundError: sqlite3。
     'sqlite3',
+    # minimax_signin.py 按路径加载，静态分析不到；设备码登录打开浏览器
+    # 依赖 webbrowser，不声明会在冻结后缺少该模块。
+    'webbrowser',
     # pywebview 按平台动态加载后端，不声明会退回到无窗口的默认行为
     'webview.platforms.edgechromium',
     'webview.platforms.winforms',

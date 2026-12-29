@@ -1544,13 +1544,17 @@ main {
 
 /* ---------- Trae 多账号监控 ---------- */
 
-.side-badge.t { font-family: "Cascadia Mono", Consolas, monospace; }
+.side-badge.t,
+.side-badge.m,
+.side-badge.d { font-family: "Cascadia Mono", Consolas, monospace; }
 .side-badge.ai { font-size: 11px; letter-spacing: -.2px; }
 
 .pane-trae-accounts,
 .pane-qoder-account,
 .pane-workbuddy-account,
 .pane-wbai-accounts,
+.pane-minimax-account,
+.pane-doubao-accounts,
 .pane-trae-usage,
 .pane-trae-history,
 .pane-wbai-history { flex: 0 0 auto; }
