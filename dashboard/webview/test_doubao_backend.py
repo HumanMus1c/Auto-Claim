@@ -342,6 +342,29 @@ class ReimportTest(DoubaoBase):
         self.assertIn("RuntimeError: boom", report)
 
 
+class DesktopDetectionTest(DoubaoBase):
+
+    def test_registry_icon_detects_doubao_install_and_running(self):
+        folder = os.path.join(self.root, "HRSoftstore", "Install", "doubao")
+        os.makedirs(folder, exist_ok=True)
+        exe = os.path.join(folder, "Doubao.exe")
+        icon = os.path.join(folder, "icon.ico")
+        for path, data in ((exe, b"MZ"), (icon, b"ico")):
+            with open(path, "wb") as fh:
+                fh.write(data)
+
+        rows = [("豆包", "", '"%s",0' % icon)]
+        with mock.patch.object(app, "_registry_installs", return_value=rows), \
+             mock.patch.object(app, "_process_images",
+                               return_value={"doubao.exe", "explorer.exe"}), \
+             mock.patch.dict(app._DESKTOP_HINTS["doubao"], {"dirs": ()}):
+            state = app._desktop_state("doubao")
+        self.assertEqual(state["installed"], True)
+        self.assertEqual(state["running"], True)
+        self.assertEqual(state["source"], "注册表")
+        self.assertEqual(os.path.normcase(state["path"]), os.path.normcase(exe))
+
+
 class MonitorTest(DoubaoBase):
 
     def test_monitor_missing_script(self):

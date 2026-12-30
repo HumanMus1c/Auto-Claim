@@ -92,6 +92,8 @@ const DESKTOP_ICONS = {
   minimax: null, doubao: null,
 };
 const MIN_PAGES = {};
+const MIN_KEY = 'wbMinPages';
+let MIN_PAGES_LOADED = false;
 // 右键导航卡片后进入待确认状态：只有点击卡片上的【确认】才真正最小化。
 let PENDING_MIN_PAGE = null;
 // 点击底部最小化图标后进入待确认状态：只有点击气泡里的【确认】才恢复模块。
@@ -220,6 +222,46 @@ function renderSideDock() {
 
 function pageMinimized(page) {
   return !!MIN_PAGES[page];
+}
+
+/** 读取上次退出时保存的最小化模块列表；损坏数据一律忽略。 */
+function savedMinPageIds() {
+  try {
+    const raw = localStorage.getItem(MIN_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return PAGE_ORDER.filter((page) => parsed.indexOf(page) >= 0);
+  } catch (e) {
+    return [];
+  }
+}
+
+function saveMinPages() {
+  const list = PAGE_ORDER.filter((page) => !!MIN_PAGES[page]);
+  try {
+    if (!list.length) localStorage.removeItem(MIN_KEY);
+    else localStorage.setItem(MIN_KEY, JSON.stringify(list));
+  } catch (e) { /* localStorage 不可用时忽略 */ }
+}
+
+function loadMinPages() {
+  if (MIN_PAGES_LOADED) return;
+  MIN_PAGES_LOADED = true;
+  savedMinPageIds().forEach((page) => { MIN_PAGES[page] = true; });
+}
+
+/** 启动时把已持久化的最小化状态落到 DOM：隐藏标签、清理页面与定时器、重建底部图标。 */
+function applySavedMinPages() {
+  PAGE_ORDER.forEach((page) => {
+    if (!MIN_PAGES[page]) return;
+    setTabHidden(page, true);
+    cleanupPage(page);
+    clearPageDom(page);
+    const main = pageMain(page);
+    if (main) main.hidden = true;
+  });
+  renderSideDock();
 }
 
 function pageMain(page) {
@@ -592,6 +634,7 @@ function minimizePage(page) {
   closeMinimizeConfirm(page);
   closeRestoreConfirm();
   MIN_PAGES[page] = true;
+  saveMinPages();
   setTabHidden(page, true);
   cleanupPage(page);
   clearPageDom(page);
@@ -617,6 +660,7 @@ function restorePage(page) {
     return false;
   }
   delete MIN_PAGES[page];
+  saveMinPages();
   setTabHidden(page, false);
   restorePageDom(page);
   // 页面 DOM 重建后，把全局保留的计划任务失败提示重新画回对应卡片。
@@ -637,22 +681,25 @@ function restorePage(page) {
  * 否则启动后一两秒里三个点都是灰的，用户会误以为「连接中」，
  * 而对压根没装的模块来说，这一两秒的等待毫无意义。 */
 function paintDesktopAbsent() {
-  if (desktopMissing('workbuddy') && !WB_DOCTOR && !WB_STATUS) {
+  if (!pageMinimized('workbuddy') && desktopMissing('workbuddy')
+      && !WB_DOCTOR && !WB_STATUS) {
     wbSetDot('off', '本机未检测到 WorkBuddy 桌面端', '未安装');
   }
-  if (desktopMissing('qoder') && !QODER_DATA) {
+  if (!pageMinimized('qoder') && desktopMissing('qoder') && !QODER_DATA) {
     qoderSetDot('off', '本机未检测到 Qoder CN 桌面端（安装并登录后才会连接）', '未安装');
   }
-  if (desktopMissing('trae') && !TRAE_DATA) {
+  if (!pageMinimized('trae') && desktopMissing('trae') && !TRAE_DATA) {
     traeSetDot('off', '本机未检测到 Trae 桌面端', '未安装');
   }
-  if (desktopMissing('workbuddy-ai') && !WBAI_DATA) {
+  if (!pageMinimized('workbuddy-ai') && desktopMissing('workbuddy-ai') && !WBAI_DATA) {
     wbaiSetDot('off', '本机未检测到 WorkBuddy AI 版桌面端', '未安装');
   }
-  if (desktopMissing('minimax') && !MINIMAX_DATA) {
+  if (!pageMinimized('minimax') && !MINIMAX_LOADING
+      && desktopMissing('minimax') && !MINIMAX_DATA) {
     minimaxSetDot('off', '本机未检测到 MiniMax Code 桌面端', '未安装');
   }
-  if (desktopMissing('doubao') && !DOUBAO_DATA) {
+  if (!pageMinimized('doubao') && !DOUBAO_LOADING
+      && desktopMissing('doubao') && !DOUBAO_DATA) {
     doubaoSetDot('off', '本机未检测到豆包桌面端', '未安装');
   }
 }
@@ -662,9 +709,12 @@ function desktopInfo(kind) {
   return item && typeof item === 'object' ? item : null;
 }
 
+/** 桌面端探测明确判定「没安装」且当前也没在运行时才算缺失；
+ *  探测不可用（installed:null）或进程正在运行都不能当成未安装。 */
 function desktopMissing(kind) {
   const item = desktopInfo(kind);
-  return !!(item && item.installed === false);
+  if (!item || item.installed !== false) return false;
+  return item.running !== true;
 }
 
 /* 安装目录（去掉 exe 文件名），用于 tooltip 里说明「为什么算已安装」。 */
@@ -1439,7 +1489,7 @@ function wbSetDot(kind, detail, text) {
 
 /** 侧边栏 WorkBuddy 登录态点：保留给状态点回归测试与其它模块判断。 */
 function wbDotState(doctor, status, desktop) {
-  if (desktop && desktop.installed === false) {
+  if (desktop && desktop.installed === false && desktop.running !== true) {
     return { kind: 'off', title: '本机未检测到 WorkBuddy 桌面端' };
   }
   if (doctor) {
@@ -3655,7 +3705,7 @@ function qoderDotState(status, doctor, healthy, desktop) {
     title = status.report || QODER_RESULT_LABEL[status.result] || status.result;
   }
 
-  if (desktop && desktop.installed === false) {
+  if (desktop && desktop.installed === false && desktop.running !== true) {
     // 卸载后残留的登录态仍可能通过 doctor：那是「凭据还在」，不是
     // 「Qoder 可用」。只有用户显式配了 QODER_TOKEN 才算真的能连。
     if (!(doctor && doctor.token_source === 'env')) {
@@ -4524,7 +4574,7 @@ function accountActionButton(label, title, onClick, extraClass, disabled) {
 
 /* Trae 状态点：绿=账号登录态可用，黄=未配置/部分过期，灰=本机没装，红=全部失效。 */
 function traeDotState(data, desktop) {
-  if (desktop && desktop.installed === false) {
+  if (desktop && desktop.installed === false && desktop.running !== true) {
     return { kind: 'off', missing: true, title: '本机未检测到 Trae 桌面端' };
   }
   if (!data) {
@@ -7365,13 +7415,30 @@ function minimaxSourceText(source) {
   return String(source);
 }
 
+/** MiniMax 是否已有可用登录态证据。
+ *  MiniMax 除了桌面端还支持环境变量与旧版本地登录态，桌面端探测失败时
+ *  不能用「未安装」覆盖 status / doctor / 当天领取成功这些真实证据。 */
+function minimaxHasAuth(status, doctor) {
+  if (doctor && (doctor.token_source || doctor.credential_path
+      || doctor.credential_format
+      || String(doctor.result || '').toUpperCase() === 'OK')) {
+    return true;
+  }
+  if (status && (status.source || status.token_source
+      || ['OK', 'DRY_RUN', 'CLAIMED', 'ALREADY'].indexOf(
+        String(status.result || '').toUpperCase()) >= 0)) {
+    return true;
+  }
+  return !!(MINIMAX_LAST_EVENT && MINIMAX_LAST_EVENT.kind === 'ok'
+    && isToday(MINIMAX_LAST_EVENT.at));
+}
+
 /** 侧边栏 MiniMax 最新事件：图形和文字来自同一份查询 / 领取结论。 */
 function minimaxSideEvent(data) {
   const info = data || MINIMAX_DATA || {};
   const status = info.status || null;
   const doctor = info.doctor || null;
-  const envToken = !!(doctor && doctor.token_source === 'env');
-  if (desktopMissing('minimax') && !envToken) {
+  if (desktopMissing('minimax') && !minimaxHasAuth(status, doctor)) {
     return { kind: 'off', text: '未安装',
              title: '本机未检测到 MiniMax Code 桌面端' };
   }
@@ -9626,6 +9693,7 @@ function scheduleIntegrationPrefetch(info) {
 /* ---------- 启动 ---------- */
 
 async function boot(api) {
+  loadMinPages();
   const info = await api.bootstrap();
   BOOT_INFO = info || {};
 
@@ -10123,6 +10191,9 @@ document.addEventListener('DOMContentLoaded', function () {
   // 在 boot() 写入任何动态数据之前给四个根页面拍静态快照，
   // 最小化清空 innerHTML 后可以据此恢复页面骨架。
   snapshotPages();
+  // 恢复上次退出时保存的最小化模块，再绑定侧边栏和页面事件。
+  loadMinPages();
+  applySavedMinPages();
   // 首屏内联脚本已经上色，这里只同步菜单选中项
   applyThemeMode(state.themeMode);
   paintStaticDots();

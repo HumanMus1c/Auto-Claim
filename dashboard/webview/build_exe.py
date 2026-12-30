@@ -85,6 +85,10 @@ def pre_checks():
     if optional_js_test("侧边栏状态点回归测试", "test_side_dots.js") != 0:
         failed.append("侧边栏状态点回归测试未通过")
 
+    if optional_js_test("侧边栏最小化持久化回归测试",
+                        "test_nav_minimize.js") != 0:
+        failed.append("侧边栏最小化持久化回归测试未通过")
+
     if run("重复代码检查", [PY, os.path.join(HERE, "check_dup.py")]) != 0:
         failed.append("存在重复代码块")
 

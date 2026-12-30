@@ -627,13 +627,13 @@ Windows 上预算必须小于对应计划任务的 `ExecutionTimeLimit`（签到
 ├── crash.log          Python 与前端 JS 的异常
 ├── watchdog.log       UI 看门狗日志；探测记录、卡死线程栈
 ├── dumps\             卡死时抓的原生 minidump（最多保留 3 份）
-├── webview2\          WebView2 用户数据（固定一份，不再每次启动写 %TEMP%）
+├── webview2\          WebView2 持久化用户数据（固定一份，保存页面 / 主题 / 最小化布局）
 └── trace.log          仅 WORKBUDDY_DEBUG=1 时产生
 ```
 
 旧版目录 `%LOCALAPPDATA%\WorkBuddyDashboard\` 会在升级后首次启动时自动迁移；若迁移失败（例如旧进程仍占用日志），本次继续使用旧目录，下次启动再重试。
 
-旧版 pywebview 还会在 `%TEMP%\tmpXXXX\EBWebView` 下按次留下 WebView2 缓存，退出时不会自动回收；新版固定使用上表的 `webview2\`，不再按次生成。升级后如需清理旧缓存，请先确认没有其他 pywebview 程序正在运行。
+控制台关闭了 pywebview 的隐私模式（`private_mode=False`），固定使用上表的 `webview2\` 保存 WebView2 用户数据；否则 `localStorage` 会随退出被清理，上次页面、主题与侧边栏最小化状态无法跨重启保留。旧版 pywebview 还会在 `%TEMP%\tmpXXXX\EBWebView` 下按次留下 WebView2 缓存，退出时不会自动回收；升级后如需清理旧缓存，请先确认没有其他 pywebview 程序正在运行。
 
 Qoder 日志默认落在 `qoder_signin.py` 同目录；可用 `QODER_SIGNIN_LOG` 改到别处。
 

@@ -317,6 +317,92 @@ class ReimportTest(MinimaxBase):
         self.assertIn("RuntimeError: boom", report)
 
 
+class RegistryFolderTest(MinimaxBase):
+
+    def test_registry_folder_handles_icon_and_exe_paths(self):
+        folder = os.path.join(self.root, "Apps", "MiniMax Code")
+        os.makedirs(folder, exist_ok=True)
+        icon = os.path.join(folder, "uninstallerIcon.ico")
+        exe = os.path.join(folder, "MiniMax Code.exe")
+        with open(icon, "wb") as fh:
+            fh.write(b"ico")
+        with open(exe, "wb") as fh:
+            fh.write(b"MZ")
+
+        self.assertEqual(app._registry_folder(folder), folder)
+        self.assertEqual(
+            os.path.normcase(app._registry_folder(folder + os.sep).rstrip("\\/")),
+            os.path.normcase(folder))
+        self.assertEqual(app._registry_folder(icon), folder)
+        self.assertEqual(app._registry_folder(exe), folder)
+        self.assertEqual(app._registry_folder('"' + icon + '"'), folder)
+        self.assertEqual(app._registry_folder('"' + icon + '",0'), folder)
+        self.assertEqual(app._registry_folder(icon + ",0"), folder)
+        self.assertEqual(app._registry_folder('  "' + exe + '", -101  '), folder)
+        self.assertEqual(
+            app._registry_folder(r"D:\Programs\MiniMax Code\uninstallerIcon.ico"),
+            r"D:\Programs\MiniMax Code")
+        self.assertEqual(app._registry_folder(""), "")
+        self.assertEqual(app._registry_folder(None), "")
+
+    def test_registry_folder_preserves_dotted_and_comma_directories(self):
+        dotted = os.path.join(self.root, "Apps", "MiniMax Code.v2")
+        comma = os.path.join(self.root, "Apps", "MiniMax, 2")
+        os.makedirs(dotted, exist_ok=True)
+        os.makedirs(comma, exist_ok=True)
+        self.assertEqual(app._registry_folder(dotted), dotted)
+        self.assertEqual(app._registry_folder(comma), comma)
+        self.assertEqual(app._registry_folder('"' + comma + '"'), comma)
+        missing = os.path.join(self.root, "Missing, 2")
+        self.assertEqual(app._registry_folder(missing), missing)
+        self.assertEqual(app._registry_folder('"' + missing + '"'), missing)
+
+
+class DesktopDetectionTest(MinimaxBase):
+
+    def test_registry_icon_detects_minimax_install_and_running(self):
+        folder = os.path.join(self.root, "Programs", "MiniMax Code")
+        os.makedirs(folder, exist_ok=True)
+        exe = os.path.join(folder, "MiniMax Code.exe")
+        icon = os.path.join(folder, "uninstallerIcon.ico")
+        for path, data in ((exe, b"MZ"), (icon, b"ico")):
+            with open(path, "wb") as fh:
+                fh.write(data)
+
+        rows = [("MiniMax Code", "", icon)]
+        with mock.patch.object(app, "_registry_installs", return_value=rows), \
+             mock.patch.object(app, "_process_images",
+                               return_value={"minimax code.exe"}), \
+             mock.patch.dict(app._DESKTOP_HINTS["minimax"], {"dirs": ()}):
+            state = app._desktop_state("minimax")
+        self.assertEqual(state["installed"], True)
+        self.assertEqual(state["running"], True)
+        self.assertEqual(state["source"], "注册表")
+        self.assertEqual(os.path.normcase(state["path"]), os.path.normcase(exe))
+
+    def test_install_location_and_quoted_icon_resolve_minimax_exe(self):
+        folder = os.path.join(self.root, "Programs", "MiniMax")
+        os.makedirs(folder, exist_ok=True)
+        exe = os.path.join(folder, "MiniMax.exe")
+        icon = os.path.join(folder, "icon.ico")
+        for path, data in ((exe, b"MZ"), (icon, b"ico")):
+            with open(path, "wb") as fh:
+                fh.write(data)
+
+        cases = [
+            [("MiniMax Code", folder, "")],
+            [("MiniMax Code", "", '"%s",0' % icon)],
+        ]
+        for rows in cases:
+            with mock.patch.object(app, "_registry_installs",
+                                   return_value=rows), \
+                 mock.patch.object(app, "_process_images", return_value=set()), \
+                 mock.patch.dict(app._DESKTOP_HINTS["minimax"], {"dirs": ()}):
+                found, source = app._find_install("minimax")
+            self.assertEqual(source, "注册表")
+            self.assertEqual(os.path.normcase(found), os.path.normcase(exe))
+
+
 class MonitorTest(MinimaxBase):
 
     def test_monitor_missing_script(self):

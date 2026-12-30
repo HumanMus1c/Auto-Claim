@@ -1529,6 +1529,153 @@ function testStaticAssetsForIconsAndDock() {
   });
 }
 
+function bootstrapInfo() {
+  return {
+    python: '3.13', executable: 'python', platform: 'win32',
+    dark: false, accent: [0, 120, 212],
+    signin: 'signin.py', signin_exists: false, signin_searched: [],
+    qoder: 'qoder_signin.py', qoder_exists: false, qoder_searched: [],
+    trae: 'trae_signin.py', trae_exists: false, trae_searched: [],
+    minimax: 'minimax_signin.py', minimax_exists: false, minimax_searched: [],
+    doubao: 'doubao_signin.py', doubao_exists: false, doubao_searched: [],
+    desktop: {}, desktop_icons: {}, cached: {}, actions: [], alerts: [],
+  };
+}
+
+function testMinimizePersistsAcrossRestart() {
+  const h1 = boot();
+  confirmMinimize(h1, 'trae');
+  confirmMinimize(h1, 'qoder');
+  assert.strictEqual(h1.storage.wbMinPages, JSON.stringify(['qoder', 'trae']),
+    '最小化后应按导航顺序写入 localStorage');
+  assert.deepStrictEqual(h1.minis().map((m) => m.dataset.page), ['qoder', 'trae']);
+
+  const h2 = boot({ storage: h1.storage });
+  assert.strictEqual(stateOf(h2, 'MIN_PAGES.qoder'), true);
+  assert.strictEqual(stateOf(h2, 'MIN_PAGES.trae'), true);
+  assert.deepStrictEqual(h2.minis().map((m) => m.dataset.page), ['qoder', 'trae']);
+  ['qoder', 'trae'].forEach((page) => {
+    assert.strictEqual(h2.tab(page).hidden, true);
+    assert.strictEqual(h2.main(page).hidden, true);
+    assert.strictEqual(h2.main(page).innerHTML, '');
+  });
+  assert.strictEqual(h2.tab('workbuddy').hidden, false);
+  assert.ok(h2.main('workbuddy').innerHTML.includes('btnStatusRefresh'));
+
+  // 重启后从底部图标恢复：页面骨架重建，持久化列表同步更新
+  const qoderMini = h2.minis().find((m) => m.dataset.page === 'qoder');
+  click(h2, qoderMini);
+  assert.strictEqual(h2.restoreTip.tip.hidden, false);
+  click(h2, h2.restoreTip.yes);
+  assert.strictEqual(h2.tab('qoder').hidden, false);
+  assert.strictEqual(h2.main('qoder').hidden, false);
+  assert.ok(h2.main('qoder').innerHTML.includes('btnQoderRefresh'));
+  assert.strictEqual(h2.storage.wbMinPages, JSON.stringify(['trae']));
+
+  const traeMini = h2.minis().find((m) => m.dataset.page === 'trae');
+  click(h2, traeMini);
+  click(h2, h2.restoreTip.yes);
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(h2.storage, 'wbMinPages'), false,
+    '全部恢复后应删除 localStorage 键');
+  assert.strictEqual(h2.minis().length, 0);
+}
+
+async function testSavedMinimizedPageRoutesOnBoot() {
+  const h = boot({ storage: {
+    wbMinPages: JSON.stringify(['workbuddy']),
+    wbPage: 'workbuddy',
+  }});
+  assert.strictEqual(stateOf(h, 'MIN_PAGES.workbuddy'), true);
+  assert.strictEqual(h.tab('workbuddy').hidden, true);
+  assert.strictEqual(h.main('workbuddy').innerHTML, '');
+  h.api.bootstrap = () => Promise.resolve(bootstrapInfo());
+  await h.context.boot(h.api);
+  assert.strictEqual(stateOf(h, 'CURRENT_PAGE'), 'workbuddy-ai');
+  assert.strictEqual(h.tab('workbuddy').hidden, true);
+  assert.strictEqual(h.tab('workbuddy-ai').hidden, false);
+  assert.strictEqual(h.tab('workbuddy-ai').classList.contains('active'), true);
+  assert.strictEqual(h.main('workbuddy').hidden, true);
+  assert.strictEqual(h.main('workbuddy').innerHTML, '');
+  assert.strictEqual(h.main('workbuddy-ai').hidden, false);
+  assert.strictEqual(h.storage.wbPage, 'workbuddy-ai');
+  assert.strictEqual(h.storage.wbMinPages, JSON.stringify(['workbuddy']));
+
+  // 保存的页面未最小化时应直接恢复该页
+  const h2 = boot({ storage: {
+    wbMinPages: JSON.stringify(['qoder']),
+    wbPage: 'doubao',
+  }});
+  h2.api.bootstrap = () => Promise.resolve(bootstrapInfo());
+  await h2.context.boot(h2.api);
+  assert.strictEqual(stateOf(h2, 'CURRENT_PAGE'), 'doubao');
+  assert.strictEqual(h2.tab('doubao').classList.contains('active'), true);
+  assert.strictEqual(h2.main('doubao').hidden, false);
+  assert.strictEqual(h2.tab('qoder').hidden, true);
+  assert.strictEqual(h2.main('qoder').innerHTML, '');
+}
+
+async function testAllMinimizedPersistsAcrossRestart() {
+  const h1 = boot();
+  PAGES.forEach((page) => h1.context.minimizePage(page));
+  assert.strictEqual(stateOf(h1, 'CURRENT_PAGE'), '');
+  assert.strictEqual(h1.storage.wbMinPages, JSON.stringify(PAGES));
+
+  const h2 = boot({ storage: { wbMinPages: h1.storage.wbMinPages } });
+  assert.deepStrictEqual(h2.minis().map((m) => m.dataset.page), PAGES);
+  PAGES.forEach((page) => {
+    assert.strictEqual(stateOf(h2, '!!MIN_PAGES[' + JSON.stringify(page) + ']'), true);
+    assert.strictEqual(h2.tab(page).hidden, true);
+    assert.strictEqual(h2.main(page).hidden, true);
+    assert.strictEqual(h2.main(page).innerHTML, '');
+  });
+  h2.api.bootstrap = () => Promise.resolve(bootstrapInfo());
+  await h2.context.boot(h2.api);
+  assert.strictEqual(stateOf(h2, 'CURRENT_PAGE'), '');
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(h2.storage, 'wbPage'), false,
+    '全部最小化启动时不应把工作台页写回 wbPage');
+  PAGES.forEach((page) => {
+    assert.strictEqual(h2.main(page).hidden, true);
+  });
+
+  const mini = h2.minis().find((m) => m.dataset.page === 'trae');
+  click(h2, mini);
+  click(h2, h2.restoreTip.yes);
+  assert.strictEqual(stateOf(h2, 'CURRENT_PAGE'), 'trae');
+  assert.strictEqual(h2.storage.wbPage, 'trae');
+  assert.strictEqual(h2.tab('trae').hidden, false);
+  assert.ok(h2.main('trae').innerHTML.includes('btnTraeRefresh'));
+  assert.strictEqual(h2.storage.wbMinPages,
+    JSON.stringify(PAGES.filter((p) => p !== 'trae')));
+}
+
+function testCorruptMinimizedStorageIgnored() {
+  const cases = [
+    ['{bad', []],
+    ['{"qoder":true}', []],
+    ['null', []],
+    ['[3, "bogus", null, {}, ["qoder"], "trae", "qoder"]', ['qoder', 'trae']],
+  ];
+  cases.forEach(([raw, expected]) => {
+    const h = boot({ storage: { wbMinPages: raw } });
+    assert.deepStrictEqual(h.minis().map((m) => m.dataset.page), expected, raw);
+    PAGES.forEach((page) => {
+      const minimized = expected.indexOf(page) >= 0;
+      assert.strictEqual(h.tab(page).hidden, minimized, page + ' @ ' + raw);
+      assert.strictEqual(
+        stateOf(h, '!!MIN_PAGES[' + JSON.stringify(page) + ']'), minimized);
+    });
+    if (!expected.length) {
+      confirmMinimize(h, 'doubao');
+      assert.strictEqual(h.storage.wbMinPages, JSON.stringify(['doubao']));
+    }
+  });
+
+  const empty = boot({ storage: { wbMinPages: JSON.stringify(['qoder']) } });
+  click(empty, empty.minis()[0]);
+  click(empty, empty.restoreTip.yes);
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(empty.storage, 'wbMinPages'), false);
+}
+
 async function testBootAppliesDesktopIcons() {
   const h = boot();
   const icons = {
@@ -1579,6 +1726,10 @@ async function main() {
     ['最小化页忽略后台事件与日志', testMinimizedPagesIgnoreBackgroundEvents],
     ['计划任务告警保留并在恢复后重绘', testTaskAlertsRetainedAndPaintedOnRestore],
     ['轮询停止与预取跳过最小化页', testPollingAndPrefetchSkipMinimizedPages],
+    ['最小化状态跨重启持久化与恢复', testMinimizePersistsAcrossRestart],
+    ['启动时恢复最小化页面并路由当前页', testSavedMinimizedPageRoutesOnBoot],
+    ['全部最小化跨重启持久化与启动不写 wbPage', testAllMinimizedPersistsAcrossRestart],
+    ['损坏的最小化存储数据被忽略', testCorruptMinimizedStorageIgnored],
     ['图标/底部 dock 静态样式与骨架', testStaticAssetsForIconsAndDock],
   ];
   for (const [name, fn] of tests) {

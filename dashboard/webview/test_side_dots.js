@@ -60,7 +60,9 @@ function boot() {
     documentElement: { dataset: {}, style: { setProperty() {} } },
     body: { appendChild() {}, removeChild() {} },
   };
-  const localStorage = { getItem() { return null; }, setItem() {} };
+  const localStorage = {
+    getItem() { return null; }, setItem() {}, removeItem() {},
+  };
   // 启动期的任何后台调用都返回永不完成的 Promise：本测试只关心状态点
   const api = new Proxy({}, {
     get: () => () => new Promise(() => {}),
@@ -420,6 +422,184 @@ function testWbaiMultiAccountSidebarStates() {
   assert.strictEqual(got.title, '1 个 AI 版账号凭据不可用');
 }
 
+/* 桌面端进程在运行但安装探测失败时，不能把正在使用的模块判成未安装 */
+function testDesktopRunningOverridesMissing() {
+  const h = boot();
+  h.context.applyDesktopInfo({
+    workbuddy: { installed: false, running: true },
+    qoder: { installed: false, running: true },
+    trae: { installed: false, running: true },
+    minimax: { installed: false, running: true },
+    doubao: { installed: false, running: true },
+  });
+  ['workbuddy', 'qoder', 'trae', 'minimax', 'doubao'].forEach((kind) => {
+    assert.strictEqual(
+      vm.runInContext("desktopMissing('" + kind + "')", h.context),
+      false, kind + ' 运行中不能算未安装');
+  });
+  assert.notStrictEqual(h.el('minimaxSideHint').textContent, '未安装');
+  assert.notStrictEqual(h.el('doubaoSideHint').textContent, '未安装');
+
+  const wb = h.context.wbDotState({ result: 'AUTH_READY' }, null,
+    { installed: false, running: true });
+  assert.strictEqual(wb.kind, 'ok');
+  const qoder = h.context.qoderDotState(null, { result: 'OK' }, true,
+    { installed: false, running: true });
+  assert.strictEqual(qoder.kind, 'ok');
+  const trae = h.context.traeDotState({
+    ok: true,
+    accounts: [{ enabled: true, token_expired: false, has_session: true }],
+  }, { installed: false, running: true });
+  assert.strictEqual(trae.kind, 'ok');
+}
+
+/* MiniMax：status / doctor 已读到客户端凭据时，即使桌面端探测失败也不能显示「未安装」 */
+function testMinimaxAuthEvidenceOverridesAbsent() {
+  let h = boot();
+  h.context.applyDesktopInfo({ minimax: { installed: false, running: false } });
+  let ev = h.context.minimaxSideEvent({});
+  assert.strictEqual(ev.kind, 'off');
+  assert.strictEqual(ev.text, '未安装');
+
+  // 已安装但未登录：显示「未登录」而不是「未安装」
+  h = boot();
+  h.context.applyDesktopInfo({ minimax: { installed: true, running: false } });
+  ev = h.context.minimaxSideEvent({
+    ok: true,
+    status: { result: 'NO_AUTH', report: '没找到登录态' },
+    doctor: { result: 'NO_AUTH', report: '没找到登录态' },
+  });
+  assert.strictEqual(ev.kind, 'warn');
+  assert.strictEqual(ev.text, '未登录');
+
+  // 客户端凭据可读 + 可领取面板：显示真实状态
+  h = boot();
+  h.context.applyDesktopInfo({ minimax: { installed: false, running: false } });
+  ev = h.context.minimaxSideEvent({
+    ok: true,
+    status: {
+      result: 'OK', source: 'client', report: '今日可领取',
+      panel: {
+        claimable: true,
+        today: { isToday: true, status: 2, points: 10, bonusPoints: 0 },
+      },
+    },
+    doctor: { result: 'OK', token_source: 'client', report: '登录态可读' },
+  });
+  assert.notStrictEqual(ev.kind, 'off');
+  assert.notStrictEqual(ev.text, '未安装');
+  assert.ok(ev.text.indexOf('尚未领取') >= 0);
+
+  // 环境变量 token 继续按可用登录态处理
+  ev = h.context.minimaxSideEvent({
+    ok: true,
+    status: null,
+    doctor: {
+      result: 'OK', token_source: 'env',
+      report: '使用环境变量 MINIMAX_TOKEN',
+    },
+  });
+  assert.strictEqual(ev.kind, 'warn');
+  assert.ok(ev.text.indexOf('已登录') >= 0);
+
+  // doctor 读到过期客户端凭据：报登录失效，而不是落回未安装
+  ev = h.context.minimaxSideEvent({
+    ok: true,
+    status: null,
+    doctor: {
+      result: 'AUTH_REJECTED', token_source: 'client', report: '登录态已过期',
+    },
+  });
+  assert.strictEqual(ev.kind, 'err');
+
+  // status 自己带 token_source 时同样算有登录态证据
+  ev = h.context.minimaxSideEvent({
+    ok: true,
+    status: { result: 'OK', token_source: 'client', report: '今日可领取' },
+    doctor: null,
+  });
+  assert.notStrictEqual(ev.kind, 'off');
+
+  // 今日已领取成功但桌面端探测仍失败：保持成功状态，不能退回未安装
+  h = boot();
+  h.context.applyDesktopInfo({ minimax: { installed: false, running: false } });
+  h.context.recordMinimaxOutcome({
+    result: 'CLAIMED', points: 10, report: '领取成功',
+  }, 0);
+  ev = h.context.minimaxSideEvent({ ok: true, status: null, doctor: null });
+  assert.strictEqual(ev.kind, 'ok');
+  assert.ok(ev.text.indexOf('成功领取10积分') >= 0);
+}
+
+/* MiniMax 页面渲染：先画出的「未安装」必须被真实监控数据覆盖 */
+function testMinimaxRenderOverwritesAbsent() {
+  const h = boot();
+  h.context.applyDesktopInfo({ minimax: { installed: false, running: false } });
+  assert.strictEqual(h.el('minimaxSideHint').textContent, '未安装');
+  assert.strictEqual(h.el('minimaxDot').className, 'side-dot off');
+
+  const data = {
+    ok: true,
+    at: '2026-12-30 10:00:00',
+    desktop: { installed: false, running: false },
+    status: {
+      result: 'OK', report: '今日可领取', source: 'client',
+      panel: {
+        claimable: true,
+        today: { dayNo: 1, points: 10, bonusPoints: 0, status: 2, isToday: true },
+        days: [],
+      },
+    },
+    doctor: {
+      result: 'OK', report: '登录态可读', token_source: 'client',
+      credential_path: 'C:/Users/demo/.minimax/auth/CN/prod/mcode-public/auth.json',
+      credential_format: 'oauth',
+    },
+    log: { lines: [], at: '' },
+  };
+  vm.runInContext('renderMinimax(' + JSON.stringify(data) + ')', h.context);
+  assert.strictEqual(h.el('minimaxSideHint').textContent,
+    '今日尚未领取，点击签到领取积分。');
+  assert.strictEqual(h.el('minimaxDot').className, 'side-dot warn');
+  assert.strictEqual(h.el('minimaxDot')['data-state'], 'warn');
+}
+
+/* 豆包：桌面端探测失败 / 启动早期画出的「未安装」必须被真实账号状态覆盖 */
+function testDoubaoRenderOverwritesAbsent() {
+  const h = boot();
+  h.context.applyDesktopInfo({ doubao: { installed: false, running: false } });
+  assert.strictEqual(h.el('doubaoSideHint').textContent, '未安装');
+  assert.strictEqual(h.el('doubaoDot').className, 'side-dot off');
+
+  const data = {
+    ok: true,
+    at: '2026-12-30 10:00:00',
+    desktop: { installed: false, running: false },
+    accounts: [],
+    status: {
+      result: 'OK', report: '豆包今日已签到', logged_in: true,
+      checked_in: true, accounts: 1,
+      per_account: [{
+        id: 'db-1', name: '主号', ok: true, checked_in: true,
+        state: 'checked_in', reward_amount: 10, continuous_days: 3,
+        has_session: true, source: 'manual',
+      }],
+    },
+    doctor: {
+      result: 'OK', report: '豆包登录态可读', accounts: 1, stored: true,
+      account_list: [{
+        id: 'db-1', name: '主号', source: 'manual', has_session: true,
+      }],
+    },
+    log: { lines: [], at: '' },
+  };
+  vm.runInContext('renderDoubao(' + JSON.stringify(data) + ')', h.context);
+  assert.strictEqual(h.el('doubaoSideHint').textContent,
+    '今天已签到，成功领取10额度！');
+  assert.strictEqual(h.el('doubaoDot').className, 'side-dot ok');
+  assert.strictEqual(h.el('doubaoDot')['data-state'], 'ok');
+}
+
 /* 状态样式与真实图形颜色保持一致；图例已清理，状态文案预留两行并带渐隐渐显过渡。 */
 function testLegendMatchesDotColors() {
   const css = fs.readFileSync(path.join(__dirname, 'assets', 'style.css'), 'utf8');
@@ -477,6 +657,10 @@ function main() {
     testMismatchedStatusFallsBackToException,
     testWbaiSidebarBaseStates,
     testWbaiMultiAccountSidebarStates,
+    testDesktopRunningOverridesMissing,
+    testMinimaxAuthEvidenceOverridesAbsent,
+    testMinimaxRenderOverwritesAbsent,
+    testDoubaoRenderOverwritesAbsent,
     testLegendMatchesDotColors,
   ];
   tests.forEach((fn) => {

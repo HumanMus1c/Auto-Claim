@@ -15,7 +15,9 @@ JS 通过 window.pywebview.api.* 调用这里的函数。
 
 import io
 import json
+import ntpath
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -534,15 +536,48 @@ def _install_from_launcher(path, keywords):
     return _first_exe(folder, keywords)
 
 
+_REGISTRY_FILE_SUFFIXES = (
+    ".exe", ".ico", ".dll", ".png", ".jpg", ".jpeg", ".bmp", ".gif",
+    ".webp", ".svg", ".cur", ".ani", ".lnk", ".msi", ".bat", ".cmd",
+    ".com", ".scr", ".cpl", ".ocx", ".url",
+)
+
+
+def _registry_is_file_path(path):
+    clean = (path or "").rstrip("\\/")
+    if not clean:
+        return False
+    if os.path.isfile(clean):
+        return True
+    base = ntpath.basename(clean).casefold()
+    return any(base.endswith(suffix) for suffix in _REGISTRY_FILE_SUFFIXES)
+
+
 def _registry_folder(value):
-    """把 InstallLocation / DisplayIcon 统一成目录。"""
-    text = (value or "").strip().strip('"')
+    """把 InstallLocation / DisplayIcon 统一成目录。
+
+    卸载表里 DisplayIcon 常直接指向 .ico / .exe（还可能带 `,0` 资源序号），
+    不能把文件路径当目录去 listdir；目录名里的点和逗号要保留。
+    """
+    text = (value or "").strip()
+    if text.startswith('"'):
+        match = re.fullmatch(r'"([^"]+)"(?:\s*,\s*-?\d+)?', text)
+        text = match.group(1) if match else text.strip('"')
+    text = text.strip().strip('"').strip()
     if not text:
         return ""
-    head = text.split(",")[0].strip().strip('"')
-    if head.lower().endswith(".exe"):
-        return os.path.dirname(head)
-    return head
+
+    if not os.path.isdir(text):
+        # 只有末尾的 `,N` 才是图标资源序号；目录名里的逗号和点不能乱切。
+        trimmed = re.sub(r",\s*-?\d+$", "", text).rstrip()
+        if trimmed != text and (os.path.isdir(trimmed)
+                                or _registry_is_file_path(trimmed)):
+            text = trimmed
+    if os.path.isdir(text) or not _registry_is_file_path(text):
+        return text
+    clean = text.rstrip("\\/")
+    folder = ntpath.dirname(clean)
+    return folder if folder != clean else ""
 
 
 def _install_candidates(kind):
@@ -4481,13 +4516,15 @@ def main():
     # pywebview 6.2.1 在这台机器上自动后端探测会失败（webview.guilib 一直是 None），
     # start() 表现为静默挂起、不建窗口也不报错，只能靠显式指定后端绕开。
     #
-    # storage_path 也必须显式给：private_mode 下 pywebview 会把 WebView2
-    # 缓存丢进 %TEMP%\\tmpXXXX，每次启动新建一份、退出也不回收——实测攒了
-    # 上百份、1.4 GB。固定到数据目录后只保留一份，也便于用户统一清理。
+    # storage_path 必须显式给，private_mode 必须关闭：private_mode=True
+    # 时 pywebview 会把 WebView2 缓存丢进 %TEMP%\\tmpXXXX，每次启动新建一份、
+    # 退出也不回收，而且退出时还会清理用户数据，导致 localStorage（上次页面、
+    # 主题、侧边栏最小化状态）无法跨重启保留。固定到数据目录并关闭隐私模式后
+    # 只保留一份持久化配置，也便于用户统一清理。
     try:
         webview.start(gui="edgechromium", debug=False,
                       icon=icon_path(initial_theme["dark"]),
-                      private_mode=True,
+                      private_mode=False,
                       storage_path=os.path.join(_diag_dir(), "webview2"))
     finally:
         manager = icon_holder["manager"]
