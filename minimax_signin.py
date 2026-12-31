@@ -90,12 +90,12 @@ TZ_CN = timezone(timedelta(hours=8))
 
 MATRIX_ORIGINS = {
     "cn": {
-        "prod": "https://agent.minimax.cn",
+        "prod": "https://code.minimax.cn",
         "staging": "https://matrix-pre.xaminim.com",
         "test": "https://matrix-test.xaminim.com",
     },
     "en": {
-        "prod": "https://agent.minimax.io",
+        "prod": "https://code.minimax.io",
         "staging": "https://matrix-overseas-pre.xaminim.com",
         "test": "https://matrix-overseas-test.xaminim.com",
     },
@@ -121,9 +121,13 @@ LEGACY_ORIGIN = "https://agent.minimaxi.com"
 SIGN_SALT = "I*7Cf%WZ#S&%1RlZJ&C2"
 DESKTOP_USER_AGENT = (
     "MiniMaxAgent Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) MiniMax/3.1.27 "
-    "Chrome/148.0.7778.280 Safari/537.36"
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.7778.280 "
+    "Safari/537.36"
 )
+DESKTOP_VERSION = "3.1.30"
+DESKTOP_APP_ID = "3001"
+DESKTOP_BIZ_ID = "3"
+DESKTOP_VERSION_CODE = "22201"
 REQUEST_TIMEOUT = 20
 RETRY_DELAYS = (3, 8, 20)
 # 计划任务 ExecutionTimeLimit 是 PT5M；留 60s 给解释器启动和收尾。
@@ -1045,6 +1049,198 @@ def _legacy_leveldb_dirs():
     return out
 
 
+_DESKTOP_CONFIG_SUFFIX = {
+    "prod": "", "staging": "-staging", "test": "-test", "dev": "-dev",
+}
+_UNIQUE_USER_ID_RE = re.compile(
+    rb"UNIQUE_USER_ID.{0,24}?"
+    rb"([0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})",
+    re.S)
+_REAL_USER_ID_RE = re.compile(rb'realUserID[^0-9]{0,12}([0-9]{6,})')
+_TAB_DEVICE_ID = ""
+
+
+def _desktop_config_paths(ns=None):
+    override = os.environ.get("MINIMAX_DESKTOP_CONFIG")
+    if override:
+        return [os.path.abspath(os.path.expanduser(override))]
+    ns = ns or {}
+    build_env = ns.get("buildEnv") or "prod"
+    region = ns.get("region") or "cn"
+    suffix = _DESKTOP_CONFIG_SUFFIX.get(build_env, "")
+    name = ("minimax-agent-cn-config" if region == "cn"
+            else "minimax-agent-config") + suffix + ".json"
+    roots = []
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        roots.append(os.path.join(appdata, "MiniMax"))
+    home = _home()
+    roots.extend([
+        os.path.join(home, "Library", "Application Support", "MiniMax"),
+        os.path.join(home, ".config", "MiniMax"),
+    ])
+    out, seen = [], set()
+    for root in roots:
+        path = os.path.join(root, name)
+        key = os.path.normcase(os.path.abspath(path))
+        if key not in seen:
+            seen.add(key)
+            out.append(path)
+    return out
+
+
+def _read_desktop_config_ids(ns=None):
+    """只从桌面端配置文件读取账号/设备标识，不读取或返回 token。"""
+    for path in _desktop_config_paths(ns):
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                data = json.load(handle)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        found = {}
+        for key in ("sharedUser", "user"):
+            block = data.get(key)
+            if not isinstance(block, dict):
+                continue
+            if not found.get("realUserID"):
+                value = block.get("realUserID") or block.get("userID")
+                if value:
+                    found["realUserID"] = str(value)
+            if not found.get("userID") and block.get("userID"):
+                found["userID"] = str(block["userID"])
+            if not found.get("deviceID") and block.get("deviceID"):
+                found["deviceID"] = str(block["deviceID"])
+        if found:
+            return found
+    return {}
+
+
+def _scan_desktop_leveldb_ids():
+    """从 Local Storage LevelDB 读取 UNIQUE_USER_ID 等公开标识。"""
+    found = {}
+    for root in _legacy_leveldb_dirs():
+        if not os.path.isdir(root):
+            continue
+        try:
+            names = sorted(os.listdir(root))
+        except OSError:
+            continue
+        for name in names:
+            path = os.path.join(root, name)
+            if not os.path.isfile(path):
+                continue
+            try:
+                if os.path.getsize(path) > 32 * 1024 * 1024:
+                    continue
+                with open(path, "rb") as handle:
+                    data = handle.read()
+            except OSError:
+                continue
+            if not found.get("uniqueUserID"):
+                match = _UNIQUE_USER_ID_RE.search(data)
+                if match:
+                    found["uniqueUserID"] = match.group(1).decode(
+                        "ascii", "ignore")
+            if not found.get("realUserID"):
+                match = _REAL_USER_ID_RE.search(data)
+                if match:
+                    found["realUserID"] = match.group(1).decode(
+                        "ascii", "ignore")
+            if found.get("uniqueUserID") and found.get("realUserID"):
+                return found
+    return found
+
+
+def _tab_device_id():
+    global _TAB_DEVICE_ID
+    override = (os.environ.get("MINIMAX_TAB_DEVICE_ID") or "").strip()
+    if override:
+        return override
+    if not _TAB_DEVICE_ID:
+        _TAB_DEVICE_ID = str(random.randint(10_000_000, 99_999_999))
+    return _TAB_DEVICE_ID
+
+
+def desktop_identity(ns=None, uid="", region=""):
+    """桌面端请求公参里的身份字段（均非令牌）。"""
+    region = region or (ns or {}).get("region") or "cn"
+    config = _read_desktop_config_ids(ns)
+    local = _scan_desktop_leveldb_ids()
+    user_id = (str(uid or "").strip()
+               or (os.environ.get("MINIMAX_UID") or "").strip()
+               or config.get("realUserID") or local.get("realUserID") or "0")
+    unique_id = (os.environ.get("MINIMAX_UNIQUE_USER_ID")
+                 or local.get("uniqueUserID") or "").strip()
+    system = platform.system()
+    os_name = {"Windows": "Windows", "Darwin": "macOS",
+               "Linux": "Linux"}.get(system, "Windows")
+    browser_platform = {"Windows": "Win32", "Darwin": "MacIntel",
+                        "Linux": "Linux x86_64"}.get(system, "Win32")
+    return {
+        "user_id": user_id,
+        "uuid": unique_id,
+        "device_id": _tab_device_id(),
+        "os_name": os_name,
+        "browser_name": "Chrome",
+        "device_memory": "8",
+        "cpu_core_num": str(os.cpu_count() or 16),
+        "browser_language": "zh-CN" if region == "cn" else "en-US",
+        "browser_platform": browser_platform,
+        "screen_width": "1920",
+        "screen_height": "1080",
+    }
+
+
+def desktop_query_params(now_ms, identity=None, region="cn"):
+    """按正宗桌面端 mC() 的顺序生成公开查询参数。"""
+    identity = identity or desktop_identity(region=region)
+    language = "zh" if region == "cn" else "en"
+    offset = time.localtime().tm_gmtoff
+    if offset is None:
+        offset = -time.timezone
+    return [
+        ("device_platform", "web"),
+        ("biz_id", DESKTOP_BIZ_ID),
+        ("app_id", DESKTOP_APP_ID),
+        ("version_code", DESKTOP_VERSION_CODE),
+        ("unix", str(int(now_ms))),
+        ("timezone_offset", str(int(identity.get("timezone_offset", offset)))),
+        ("is_desktop", "1"),
+        ("desktop_version", DESKTOP_VERSION),
+        ("sys_language", language),
+        ("lang", language),
+        ("uuid", str(identity.get("uuid") or "")),
+        ("device_id", str(identity.get("device_id") or _tab_device_id())),
+        ("os_name", str(identity.get("os_name") or "Windows")),
+        ("browser_name", str(identity.get("browser_name") or "Chrome")),
+        ("device_memory", str(identity.get("device_memory") or "8")),
+        ("cpu_core_num", str(identity.get("cpu_core_num")
+                            or os.cpu_count() or 16)),
+        ("browser_language", str(identity.get("browser_language")
+                                 or ("zh-CN" if region == "cn" else "en-US"))),
+        ("browser_platform", str(identity.get("browser_platform") or "Win32")),
+        ("user_id", str(identity.get("user_id") or "0")),
+        ("screen_width", str(identity.get("screen_width") or "1920")),
+        ("screen_height", str(identity.get("screen_height") or "1080")),
+        ("client", "desktop"),
+    ]
+
+
+def apply_desktop_params(url, now_ms, identity=None, region="cn"):
+    """把桌面端公参追加到已有 query 后面（同名公参先移除再刷新）。"""
+    parts = urllib.parse.urlsplit(url)
+    params = urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+    fresh = desktop_query_params(now_ms, identity=identity, region=region)
+    names = {key for key, _ in fresh}
+    query = urllib.parse.urlencode(
+        [(key, value) for key, value in params if key not in names] + fresh,
+        quote_via=urllib.parse.quote_plus)
+    return urllib.parse.urlunsplit(
+        (parts.scheme, parts.netloc, parts.path, query, parts.fragment))
+
+
 def extract_token_from_leveldb(now_ms=None):
     now_ms = _now_ms() if now_ms is None else now_ms
     best = None
@@ -1126,8 +1322,8 @@ def sign_request(timestamp=None, body=""):
 
 
 def _yy_signature(path_query, method, body, now_ms):
-    """旧版签名：md5(encodeURIComponent(路径?query) + "_" + body或"{}" + md5(ms) + "ooui")。"""
-    payload = body if method == "POST" else "{}"
+    """签名：md5(encodeURIComponent(路径?query) + "_" + body或"{}" + md5(ms) + "ooui")。"""
+    payload = (body or "{}") if str(method).upper() == "POST" else "{}"
     return _md5_hex("%s_%s%s%s" % (
         _encode_uri_component(path_query), payload, _md5_hex(str(now_ms)), "ooui"))
 
@@ -1146,34 +1342,62 @@ def _api_origin(ns, legacy=False):
 
 
 def fetch_keeping_auth(url, method="GET", token="", body=None, legacy=False,
-                       timeout=REQUEST_TIMEOUT, max_hops=3, uid=""):
+                       timeout=REQUEST_TIMEOUT, max_hops=3, uid="", ns=None):
     """带 Authorization 手动跟随 301/302/303/307/308，并在每一跳重算签名。"""
     target = url
     method = method.upper()
     body_text = body if method == "POST" else None
     opener = urllib.request.build_opener(_NoRedirect())
+    region = (ns or {}).get("region") or "cn"
+    identity = None
+    if not legacy:
+        identity = desktop_identity(ns, uid=uid, region=region)
     for _hop in range(max_hops + 1):
-        now_ms = _now_ms()
+        if legacy:
+            now_ms = _now_ms()
+        else:
+            # 客户端用 Date.parse(new Date().toString())，毫秒固定为 0。
+            now_ms = (_now_ms() // 1000) * 1000
         timestamp = now_ms // 1000
-        headers = {
-            "accept": "application/json",
-            "user-agent": DESKTOP_USER_AGENT,
-            "x-mavis-desktop-channel": "desktop",
-            "authorization": "Bearer %s" % token,
-        }
-        if method == "POST":
-            headers["content-type"] = "application/json"
-        headers.update(sign_request(timestamp, body_text or ""))
-        if legacy or os.environ.get("MINIMAX_SEND_YY") == "1":
+        if legacy:
+            headers = {
+                "accept": "application/json",
+                "user-agent": DESKTOP_USER_AGENT,
+                "x-mavis-desktop-channel": "desktop",
+                "authorization": "Bearer %s" % token,
+            }
+            if method == "POST":
+                headers["content-type"] = "application/json"
+            headers.update(sign_request(timestamp, body_text or ""))
             split = urllib.parse.urlsplit(target)
-            path_query = split.path + ("?" + split.query if split.query else "")
-            headers["yy"] = _yy_signature(path_query, method, body_text, now_ms)
+            path_query = split.path + (
+                "?" + split.query if split.query else "")
+            headers["yy"] = _yy_signature(
+                path_query, method, body_text, now_ms)
             headers["origin"] = "https://agent.minimaxi.com"
             headers["referer"] = "https://agent.minimaxi.com/"
-        if legacy:
             headers["token"] = token
             if uid:
                 headers["x-user-id"] = uid
+        else:
+            target = apply_desktop_params(
+                target, now_ms, identity=identity, region=region)
+            split = urllib.parse.urlsplit(target)
+            origin = "%s://%s" % (split.scheme, split.netloc)
+            path_query = split.path + ("?" + split.query if split.query else "")
+            headers = {
+                "accept": "application/json, text/plain, */*",
+                "user-agent": DESKTOP_USER_AGENT,
+                "authorization": "Bearer %s" % token,
+                "origin": origin,
+                "referer": origin + "/",
+                "accept-language": ("zh-CN" if region == "cn" else "en-US"),
+            }
+            if method == "POST":
+                headers["content-type"] = "application/json"
+            headers.update(sign_request(timestamp, body_text or ""))
+            headers["yy"] = _yy_signature(
+                path_query, method, body_text, now_ms)
         request = urllib.request.Request(
             target,
             data=body_text.encode("utf-8") if method == "POST" and body_text is not None else None,
@@ -1233,7 +1457,7 @@ def _call_api(ns, token, url, method="GET", body=None, legacy=False,
               timeout=REQUEST_TIMEOUT, uid=""):
     status, payload, raw = fetch_keeping_auth(
         url, method=method, token=token, body=body, legacy=legacy,
-        timeout=timeout, uid=uid)
+        timeout=timeout, uid=uid, ns=ns)
     return _parse_payload(ns, token, status, payload, raw, legacy=legacy, uid=uid)
 
 
@@ -1313,14 +1537,18 @@ def describe_panel(panel):
         today["dayNo"], today["status"])
 
 
-def status_url(origin, time_zone=CHECKIN_TZ):
-    return "%s/minimax-cloud/api/v1/signin/status?timezone_id=%s" % (
-        origin, urllib.parse.quote(time_zone, safe=""))
+def status_url(origin, time_zone=None):
+    url = "%s/minimax-cloud/api/v1/signin/status" % origin
+    if time_zone:
+        url += "?timezone_id=%s" % urllib.parse.quote(time_zone, safe="")
+    return url
 
 
-def claim_url(origin, time_zone=CHECKIN_TZ):
-    return "%s/minimax-cloud/api/v1/signin/claim?timezone_id=%s" % (
-        origin, urllib.parse.quote(time_zone, safe=""))
+def claim_url(origin, time_zone=None):
+    url = "%s/minimax-cloud/api/v1/signin/claim" % origin
+    if time_zone:
+        url += "?timezone_id=%s" % urllib.parse.quote(time_zone, safe="")
+    return url
 
 
 def credits_url(origin, page=1, page_size=100):
@@ -1331,8 +1559,9 @@ def credits_url(origin, page=1, page_size=100):
 def fetch_panel(ns, token, time_zone=CHECKIN_TZ, legacy=False, retry=True,
                 origin=None, uid=""):
     origin = (origin or _api_origin(ns, legacy=legacy)).rstrip("/")
-    payload = _api_retry(ns, token, status_url(origin, time_zone), "GET",
-                         legacy=legacy, retry=retry, uid=uid)
+    payload = _api_retry(
+        ns, token, status_url(origin, time_zone if legacy else None), "GET",
+        legacy=legacy, retry=retry, uid=uid)
     base = payload.get("base_resp") or {}
     code = base.get("status_code")
     if isinstance(code, (int, float)) and int(code) != 0:
@@ -1349,8 +1578,9 @@ def fetch_panel(ns, token, time_zone=CHECKIN_TZ, legacy=False, retry=True,
 def claim(ns, token, time_zone=CHECKIN_TZ, legacy=False, retry=True,
           origin=None, uid=""):
     origin = (origin or _api_origin(ns, legacy=legacy)).rstrip("/")
-    payload = _api_retry(ns, token, claim_url(origin, time_zone), "POST",
-                         body="{}", legacy=legacy, retry=retry, uid=uid)
+    payload = _api_retry(
+        ns, token, claim_url(origin, time_zone if legacy else None), "POST",
+        body="{}", legacy=legacy, retry=retry, uid=uid)
     base = payload.get("base_resp") or {}
     code = base.get("status_code")
     if isinstance(code, (int, float)) and int(code) != 0:

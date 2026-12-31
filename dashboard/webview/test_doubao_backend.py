@@ -32,6 +32,7 @@ _ENV_KEYS = (
     "DOUBAO_DATA_DIR", "DOUBAO_COOKIE", "DOUBAO_COOKIE_DB",
     "DOUBAO_LOCAL_STATE", "DOUBAO_PROFILE", "DOUBAO_SEED",
     "DOUBAO_SIGNIN_LOG", "DOUBAO_SIGNIN_LOG_EMPTY", "DOUBAO_NODE",
+    "DOUBAO_CDP_URL", "DOUBAO_EXE",
     "WORKBUDDY_DOUBAO_SIGNIN", "DOUBAO_SIGNIN",
     "APPDATA", "LOCALAPPDATA", "USERPROFILE", "HOME",
     "WORKBUDDY_DEBUG",
@@ -82,6 +83,8 @@ class DoubaoBase(unittest.TestCase):
             "LOCALAPPDATA": self.local,
             "DOUBAO_DATA_DIR": self.data_dir,
             "DOUBAO_SIGNIN_LOG": self.log_path,
+            "DOUBAO_CDP_URL": "http://127.0.0.1:1",
+            "DOUBAO_EXE": os.path.join(self.root, "missing-Doubao.exe"),
         })
         self._saved_module = app._DOUBAO_MODULE
         app._DOUBAO_MODULE = d

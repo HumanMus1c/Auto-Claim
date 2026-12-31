@@ -116,6 +116,7 @@ class EnvCase(unittest.TestCase):
         "DOUBAO_DATA_DIR", "DOUBAO_COOKIE", "DOUBAO_COOKIE_DB",
         "DOUBAO_LOCAL_STATE", "DOUBAO_PROFILE", "DOUBAO_SEED",
         "DOUBAO_SIGNIN_LOG", "DOUBAO_SIGNIN_LOG_EMPTY", "DOUBAO_NODE",
+        "DOUBAO_CDP_URL", "DOUBAO_EXE",
         "APPDATA", "LOCALAPPDATA", "USERPROFILE", "HOME",
     )
 
@@ -131,6 +132,8 @@ class EnvCase(unittest.TestCase):
         env = {key: None for key in self.ENV_KEYS}
         env.update({
             "DOUBAO_DATA_DIR": self.data_dir,
+            "DOUBAO_CDP_URL": "http://127.0.0.1:1",
+            "DOUBAO_EXE": os.path.join(self.root, "missing-Doubao.exe"),
             "USERPROFILE": self.home,
             "HOME": self.home,
             "APPDATA": self.appdata,
@@ -150,6 +153,9 @@ class EnvCase(unittest.TestCase):
         d._PASSWORD_CACHE.clear()
         self._saved_started = d._started_at
         d._started_at = time.monotonic()
+        self._saved_launch = (d._CLIENT_LAUNCH_AT, d._CLIENT_LAUNCH_ERROR)
+        d._CLIENT_LAUNCH_AT = 0.0
+        d._CLIENT_LAUNCH_ERROR = ""
         self._targets = []
 
     def tearDown(self):
@@ -166,6 +172,7 @@ class EnvCase(unittest.TestCase):
         d._PASSWORD_CACHE.clear()
         d._PASSWORD_CACHE.update(self._saved_pw_cache)
         d._started_at = self._saved_started
+        d._CLIENT_LAUNCH_AT, d._CLIENT_LAUNCH_ERROR = self._saved_launch
         self._tmp.cleanup()
 
     def patch(self, target, name, value):
@@ -231,10 +238,11 @@ class BasicsTests(EnvCase):
         values = dict(pairs)
         expected_keys = [
             "version_code", "language", "device_platform",
-            "doubao_device_platform", "aid", "real_aid", "pkg_type",
-            "pc_version", "doubao_pc_version", "samantha_web", "web_platform",
-            "use-olympus-account", "web_tab_id", "web_id", "tea_uuid",
-            "device_id", "region", "sys_region",
+            "doubao_device_platform", "aid", "os", "real_aid", "pkg_type",
+            "device_id", "pc_version", "doubao_pc_version", "web_id",
+            "tea_uuid", "region", "sys_region", "samantha_web",
+            "web_platform", "use-olympus-account", "web_tab_id",
+            "runtime_version", "runtime",
         ]
         self.assertEqual(keys, expected_keys)
         self.assertEqual(values["version_code"], "20800")
@@ -242,14 +250,20 @@ class BasicsTests(EnvCase):
         self.assertEqual(values["device_platform"], "web")
         self.assertEqual(values["doubao_device_platform"], "web")
         self.assertEqual(values["aid"], "497858")
+        self.assertEqual(values["os"], "")
         self.assertEqual(values["real_aid"], "497858")
         self.assertEqual(values["pkg_type"], "release_version")
-        self.assertEqual(values["pc_version"], "2.32.6")
-        self.assertEqual(values["doubao_pc_version"], "5.72.66")
+        self.assertEqual(values["device_id"], "")
+        self.assertEqual(values["pc_version"], "2.40.20")
+        self.assertEqual(values["doubao_pc_version"], "5.78.94")
         self.assertEqual(values["samantha_web"], "1")
         self.assertEqual(values["web_platform"], "desktop")
         self.assertEqual(values["use-olympus-account"], "1")
-        self.assertEqual(values["web_tab_id"], "0")
+        self.assertEqual(values["web_tab_id"], d._web_tab_id(seed))
+        self.assertEqual(values["web_tab_id"],
+                         "af619c2f-7815-577d-834c-f3bee11b634b")
+        self.assertEqual(values["runtime_version"], "5.78.94")
+        self.assertEqual(values["runtime"], "web")
         ids = d.device_ids_for(seed)
         self.assertEqual(values["web_id"], ids["web_id"])
         self.assertEqual(values["tea_uuid"], ids["tea_uuid"])
@@ -1078,8 +1092,9 @@ class HttpTests(EnvCase):
         self.assertEqual(headers["referer"],
                          "https://www.doubao.com/pc/agent-explore")
         self.assertEqual(headers["origin"], "https://www.doubao.com")
+        self.assertEqual(headers["agw-js-conv"], "str")
         self.assertEqual(headers["user-agent"], d.CLIENT_UA)
-        self.assertIn("DoubaoDesktop/2.32.6", d.CLIENT_UA)
+        self.assertIn("SamanthaDoubao/2.40.20", d.CLIENT_UA)
         self.assertEqual(seen["timeout"], d.REQUEST_TIMEOUT)
 
     def test_post_once_http_error_and_network_error(self):
@@ -1327,10 +1342,12 @@ class DoubaoApiTests(EnvCase):
             call({"code": 710012001, "msg": "login invalid"})
         self.assertEqual(ctx.exception.code, "AUTH_REJECTED")
         self.assertIn("登录已过期", str(ctx.exception))
-        with self.assertRaises(d.DoubaoNoTaskError) as ctx:
+        # 710010702 是上游系统错误，绝不能再当成「无签到任务」静默成功
+        with self.assertRaises(d.DoubaoError) as ctx:
             call({"code": 710010702, "msg": "no activity"})
-        self.assertEqual(ctx.exception.code, "DOUBAO_NO_TASK")
-        self.assertEqual(ctx.exception.detail, {"code": 710010702})
+        self.assertNotIsInstance(ctx.exception, d.DoubaoNoTaskError)
+        self.assertNotEqual(ctx.exception.code, "DOUBAO_NO_TASK")
+        self.assertIn("710010702", str(ctx.exception))
         with self.assertRaises(d.DoubaoError) as ctx:
             call({"code": 12345, "msg": "something odd"})
         self.assertNotIsInstance(ctx.exception, d.DoubaoAuthError)
@@ -1427,7 +1444,7 @@ class DoubaoApiTests(EnvCase):
     def test_doubao_checkin_error_paths(self):
         cases = [
             ({"code": 710012001}, d.DoubaoAuthError, "AUTH_REJECTED"),
-            ({"code": 710010702}, d.DoubaoNoTaskError, "DOUBAO_NO_TASK"),
+            ({"code": 710010702}, d.DoubaoError, "DOUBAO_ERROR"),
             ({"code": 8888, "msg": "nope"}, d.DoubaoError, None),
             ({"msg": "missing code"}, d.DoubaoError, "BAD_RESPONSE"),
         ]
@@ -1448,6 +1465,359 @@ class DoubaoApiTests(EnvCase):
         with self.assertRaises(d.DoubaoAuthError):
             d.doubao_checkin("sessionid=abc", "s", opener=opener)
         self.assertEqual(len(opener.requests), 1)
+
+    def test_doubao_checkin_without_opener_uses_official_client(self):
+        with mock.patch.object(d, "doubao_status", return_value={
+                "checkedIn": False, "continuousDays": 0, "rewardAmount": 0,
+                "totalAmount": 0}), \
+                mock.patch.object(d, "_client_checkin", return_value={
+                    "state": "signed", "credit": 200,
+                    "status": detail_payload(checked=True)["data"]}) as client:
+            out = d.doubao_checkin("sessionid=abc", "s", retry=False)
+        self.assertEqual(out["state"], "signed")
+        self.assertEqual(out["credit"], 200)
+        client.assert_called_once()
+        self.assertFalse(client.call_args.kwargs["retry"])
+
+        with mock.patch.object(d, "doubao_status", return_value={
+                "checkedIn": True, "continuousDays": 1, "rewardAmount": 200,
+                "totalAmount": 900}), \
+                mock.patch.object(d, "_client_checkin") as client:
+            out = d.doubao_checkin("sessionid=abc", "s")
+        self.assertEqual(out["state"], "already")
+        client.assert_not_called()
+
+
+class FakeCdpPage:
+    def __init__(self, cookies=None, button=None, checkin_body=None,
+                 detail_body=None):
+        self.cookies = cookies or []
+        self.button = button if button is not None else {
+            "found": True, "x": 10.0, "y": 20.0, "hit": True}
+        self.checkin_body = checkin_body
+        self.detail_body = detail_body
+        self.calls = []
+        self.evaluates = []
+        self.clicked_js = False
+        self.pumped = False
+        self.closed = False
+
+    def call(self, method, params=None, timeout=15.0, handler=None):
+        self.calls.append((method, params or {}))
+        if method == "Network.getAllCookies":
+            return {"cookies": self.cookies}
+        if method == "Network.getResponseBody":
+            if self.checkin_body is None:
+                return {"body": ""}
+            return {"body": json.dumps(self.checkin_body,
+                                        ensure_ascii=False)}
+        return {}
+
+    def evaluate(self, expression, await_promise=False, timeout=20.0,
+                 handler=None):
+        self.evaluates.append(expression)
+        if "document.elementFromPoint" in expression:
+            return self.button
+        if "fetch(" in expression and d.DETAIL_PATH in expression:
+            return json.dumps({"http": 200, "body": self.detail_body})
+        if "document.readyState" in expression and "location.href" in expression:
+            return {"ready": "complete", "href": d.AGENT_EXPLORE_URL,
+                    "host": "www.doubao.com"}
+        if ".click()" in expression and "立即签到" in expression:
+            self.clicked_js = True
+            return "clicked"
+        return None
+
+    def pump(self, duration, handler=None):
+        if self.pumped:
+            return
+        self.pumped = True
+        if handler is None or self.checkin_body is None:
+            return
+        handler({"method": "Network.requestWillBeSent", "params": {
+            "requestId": "req-1",
+            "request": {"url": d.CHECKIN_URL, "method": "POST"}}})
+        handler({"method": "Network.responseReceived", "params": {
+            "requestId": "req-1",
+            "response": {"status": 200, "url": d.CHECKIN_URL}}})
+        handler({"method": "Network.loadingFinished", "params": {
+            "requestId": "req-1"}})
+
+    def close(self):
+        self.closed = True
+
+
+class CdpClientTests(EnvCase):
+    def test_cookie_header_from_cdp_and_session_matching(self):
+        cookies = [
+            {"name": "sessionid", "value": "sid-123", "domain": ".doubao.com",
+             "expires": time.time() + 3600},
+            {"name": "sessionid", "value": "stale", "domain": ".doubao.com",
+             "expires": time.time() - 10},
+            {"name": "sessionid", "value": "other-host", "domain": ".example.com"},
+            {"name": "sid_tt", "value": "tt-1", "domain": "doubao.com",
+             "expires": 0},
+            {"name": "empty", "value": "", "domain": ".doubao.com"},
+        ]
+        header = d._cookie_header_from_cdp(cookies, now=time.time())
+        self.assertIn("sessionid=sid-123", header)
+        self.assertIn("sid_tt=tt-1", header)
+        self.assertNotIn("stale", header)
+        self.assertNotIn("other-host", header)
+        self.assertNotIn("empty=", header)
+        self.assertEqual(d._cookie_header_from_cdp(cookies[1:]), "")
+        self.assertTrue(d._same_client_session(
+            "sessionid=sid-123", "sessionid=sid-123; sid_tt=x"))
+        self.assertFalse(d._same_client_session(
+            "sessionid=sid-123", "sessionid=sid-999"))
+        self.assertTrue(d._same_client_session(
+            "sid_tt=tt-1; uid_tt=uu-1", "sid_tt=tt-1; uid_tt=uu-1"))
+        self.assertFalse(d._same_client_session(
+            "sid_tt=tt-1", "sid_tt=tt-1; uid_tt=uu-1"))
+
+    def test_client_cookie_for_accounts_requires_session_and_redacts(self):
+        with mock.patch.object(d, "_cdp_cookies", return_value=[
+                {"name": "sessionid", "value": "live-session-secret",
+                 "domain": ".doubao.com"}]) as cdp:
+            cookie = d._client_cookie_for_accounts(env={})
+        cdp.assert_called_once()
+        self.assertEqual(cookie, "sessionid=live-session-secret")
+        self.assertIn("live-session-secret", d._sensitive_values)
+        self.assertIn(cookie, d._sensitive_values)
+        with mock.patch.object(d, "_cdp_cookies", return_value=[
+                {"name": "sid_tt", "value": "no-session", "domain": ".doubao.com"}]), \
+                mock.patch.object(d, "_register_sensitive_cookie") as reg:
+            self.assertEqual(d._client_cookie_for_accounts(env={}), "")
+            reg.assert_not_called()
+
+    def test_import_local_falls_back_to_running_client_cookie(self):
+        self.patch(d, "find_doubao_logins", lambda *a, **k: [])
+        cdp = [{"name": "sessionid", "value": "client-session-12345",
+                "domain": ".doubao.com"}]
+        self.patch(d, "_cdp_cookies", lambda *a, **k: cdp)
+        self.patch(d, "_client_running_hint", lambda env=None: "")
+        result = d.import_local(env=os.environ)
+        self.assertEqual(result["found"], 1)
+        self.assertEqual(result["imported"][0]["name"], "豆包电脑版")
+        self.assertEqual(len(d.load_accounts()), 1)
+        self.assertNotIn("client-session-12345", json.dumps(result))
+
+    def test_client_claim_success_verifies_fresh_detail(self):
+        ws = FakeCdpPage(
+            cookies=[{"name": "sessionid", "value": "abc",
+                      "domain": ".doubao.com"}],
+            checkin_body={"code": 0, "data": {
+                "checked_in": True, "idempotent": False,
+                "reward_amount": 200}},
+            detail_body=detail_payload(checked=True, continuous=2,
+                                       reward=200, total=9300))
+        out = d._client_claim_on_page(
+            ws, "sessionid=abc", "seed",
+            {"checkedIn": False, "continuousDays": 1,
+             "rewardAmount": 200, "totalAmount": 9100}, retry=False)
+        self.assertEqual(out["state"], "signed")
+        self.assertEqual(out["credit"], 200)
+        self.assertEqual(out["status"],
+                         {"checkedIn": True, "continuousDays": 2,
+                          "rewardAmount": 200, "totalAmount": 9300})
+        methods = [name for name, _ in ws.calls]
+        self.assertIn("Network.enable", methods)
+        self.assertIn("Page.navigate", methods)
+        self.assertEqual(methods.count("Input.dispatchMouseEvent"), 3)
+        pressed = [p for name, p in ws.calls
+                   if name == "Input.dispatchMouseEvent"
+                   and p.get("type") == "mousePressed"]
+        self.assertEqual(pressed[0]["x"], 10.0)
+        self.assertEqual(pressed[0]["y"], 20.0)
+        detail_scripts = [script for script in ws.evaluates
+                          if "fetch(" in script and d.DETAIL_PATH in script]
+        self.assertEqual(len(detail_scripts), 1)
+        self.assertIn("pc_incentive_task_mvp_v3", detail_scripts[0])
+        self.assertIn("Agw-Js-Conv", detail_scripts[0])
+
+    def test_client_claim_idempotent_and_already(self):
+        ws = FakeCdpPage(
+            cookies=[{"name": "sessionid", "value": "abc",
+                      "domain": ".doubao.com"}],
+            checkin_body={"code": 0, "data": {
+                "checked_in": True, "idempotent": True,
+                "reward_amount": 200}},
+            detail_body=detail_payload(checked=True))
+        out = d._client_claim_on_page(
+            ws, "sessionid=abc", "seed",
+            {"checkedIn": False, "continuousDays": 0,
+             "rewardAmount": 0, "totalAmount": 0}, retry=False)
+        self.assertEqual(out["state"], "already")
+
+        ws = FakeCdpPage(
+            cookies=[{"name": "sessionid", "value": "abc",
+                      "domain": ".doubao.com"}],
+            button={"found": False},
+            detail_body=detail_payload(checked=True, continuous=3,
+                                       reward=200, total=999))
+        self.patch(d, "CDP_BUTTON_WAIT_SECONDS", 0.01)
+        out = d._client_claim_on_page(
+            ws, "sessionid=abc", "seed",
+            {"checkedIn": False, "continuousDays": 0,
+             "rewardAmount": 0, "totalAmount": 0}, retry=False)
+        self.assertEqual(out["state"], "already")
+        self.assertEqual(out["status"]["continuousDays"], 3)
+
+    def test_client_claim_rejects_account_mismatch(self):
+        ws = FakeCdpPage(
+            cookies=[{"name": "sessionid", "value": "someone-else",
+                      "domain": ".doubao.com"}],
+            detail_body=detail_payload(checked=False))
+        with self.assertRaises(d.DoubaoError) as ctx:
+            d._client_claim_on_page(
+                ws, "sessionid=abc", "seed",
+                {"checkedIn": False, "continuousDays": 0,
+                 "rewardAmount": 0, "totalAmount": 0}, retry=False)
+        self.assertEqual(ctx.exception.code, "CLIENT_ACCOUNT_MISMATCH")
+        self.assertIn("不一致", str(ctx.exception))
+        self.assertNotIn("Input.dispatchMouseEvent",
+                         [name for name, _ in ws.calls])
+        self.assertFalse(ws.clicked_js)
+
+    def test_client_claim_missing_button_fails_or_reports_already(self):
+        self.patch(d, "CDP_BUTTON_WAIT_SECONDS", 0.01)
+        self.patch(d, "CDP_CONFIRM_SECONDS", 0.05)
+        ws = FakeCdpPage(
+            cookies=[{"name": "sessionid", "value": "abc",
+                      "domain": ".doubao.com"}],
+            button={"found": False},
+            detail_body=detail_payload(checked=False))
+        with self.assertRaises(d.DoubaoError) as ctx:
+            d._client_claim_on_page(
+                ws, "sessionid=abc", "seed",
+                {"checkedIn": False, "continuousDays": 0,
+                 "rewardAmount": 0, "totalAmount": 0}, retry=False)
+        self.assertEqual(ctx.exception.code, "CLIENT_BUTTON_MISSING")
+
+    def test_client_claim_upstream_error_is_not_no_task(self):
+        ws = FakeCdpPage(
+            cookies=[{"name": "sessionid", "value": "abc",
+                      "domain": ".doubao.com"}],
+            checkin_body={"code": 710010702, "msg": "系统错误"},
+            detail_body=detail_payload(checked=False))
+        with self.assertRaises(d.DoubaoError) as ctx:
+            d._client_claim_on_page(
+                ws, "sessionid=abc", "seed",
+                {"checkedIn": False, "continuousDays": 0,
+                 "rewardAmount": 0, "totalAmount": 0}, retry=False)
+        self.assertNotIsInstance(ctx.exception, d.DoubaoNoTaskError)
+        self.assertNotEqual(ctx.exception.code, "DOUBAO_NO_TASK")
+        self.assertIn("710010702", str(ctx.exception))
+
+    def test_client_claim_no_response_is_error(self):
+        self.patch(d, "CDP_CONFIRM_SECONDS", 0.02)
+        self.patch(d, "CDP_JS_CLICK_FALLBACK_SECONDS", 10.0)
+        ws = FakeCdpPage(
+            cookies=[{"name": "sessionid", "value": "abc",
+                      "domain": ".doubao.com"}],
+            checkin_body=None,
+            detail_body=detail_payload(checked=False))
+        with self.assertRaises(d.DoubaoError) as ctx:
+            d._client_claim_on_page(
+                ws, "sessionid=abc", "seed",
+                {"checkedIn": False, "continuousDays": 0,
+                 "rewardAmount": 0, "totalAmount": 0}, retry=False)
+        self.assertEqual(ctx.exception.code, "NO_CHECKIN_RESPONSE")
+
+    def test_client_checkin_opens_and_closes_target(self):
+        ws = FakeCdpPage(
+            cookies=[{"name": "sessionid", "value": "abc",
+                      "domain": ".doubao.com"}],
+            checkin_body={"code": 0, "data": {
+                "checked_in": True, "idempotent": False,
+                "reward_amount": 200}},
+            detail_body=detail_payload(checked=True))
+        ensure = mock.Mock()
+        new_target = mock.Mock(return_value={
+            "id": "T1", "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/T1"})
+        close_target = mock.Mock()
+        conn = mock.Mock(return_value=ws)
+        self.patch(d, "_ensure_doubao_client", ensure)
+        self.patch(d, "_cdp_new_target", new_target)
+        self.patch(d, "_cdp_close_target", close_target)
+        self.patch(d, "_CDPConnection", conn)
+        out = d._client_checkin(
+            "sessionid=abc", "seed",
+            {"checkedIn": False, "continuousDays": 0,
+             "rewardAmount": 0, "totalAmount": 0}, retry=False)
+        self.assertEqual(out["state"], "signed")
+        ensure.assert_called_once_with(cdp_url="http://127.0.0.1:1",
+                                       env=os.environ)
+        new_target.assert_called_once_with("http://127.0.0.1:1")
+        close_target.assert_called_once_with("http://127.0.0.1:1", "T1")
+        self.assertTrue(ws.closed)
+
+    def test_client_checkin_closes_target_on_error(self):
+        ensure = mock.Mock()
+        new_target = mock.Mock(return_value={
+            "id": "T2", "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/T2"})
+        close_target = mock.Mock()
+        conn = mock.Mock(side_effect=d.DoubaoClientUnavailable("连不上"))
+        self.patch(d, "_ensure_doubao_client", ensure)
+        self.patch(d, "_cdp_new_target", new_target)
+        self.patch(d, "_cdp_close_target", close_target)
+        self.patch(d, "_CDPConnection", conn)
+        with self.assertRaises(d.DoubaoClientUnavailable):
+            d._client_checkin(
+                "sessionid=abc", "seed",
+                {"checkedIn": False, "continuousDays": 0,
+                 "rewardAmount": 0, "totalAmount": 0}, retry=False)
+        close_target.assert_called_once_with("http://127.0.0.1:1", "T2")
+
+    def test_ensure_client_reuses_running_port_and_launches_when_missing(self):
+        exe = os.path.join(self.root, "Doubao.exe")
+        Path(exe).write_bytes(b"MZ")
+        self.set_env(DOUBAO_EXE=exe, DOUBAO_CDP_URL="http://127.0.0.1:9333")
+        with mock.patch.object(d, "_cdp_version", return_value={"Browser": "x"}):
+            d._ensure_doubao_client(env=os.environ)
+
+        version = iter([None, {"Browser": "Doubao"}])
+        popen = mock.Mock()
+        self.patch(d, "_cdp_version", lambda *a, **k: next(version))
+        self.patch(d, "_doubao_process_running", lambda: False)
+        self.patch(d.subprocess, "Popen", popen)
+        self.patch(d.time, "sleep", lambda *a: None)
+        d._ensure_doubao_client(env=os.environ)
+        popen.assert_called_once()
+        args = popen.call_args.args[0]
+        self.assertEqual(args, [exe, "--remote-debugging-port=9333"])
+
+    def test_ensure_client_running_without_port_and_launch_failure_cooldown(self):
+        self.set_env(DOUBAO_CDP_URL="http://127.0.0.1:9333")
+        self.patch(d, "_cdp_version", lambda *a, **k: None)
+        self.patch(d, "_doubao_process_running", lambda: True)
+        with self.assertRaises(d.DoubaoClientUnavailable) as ctx:
+            d._ensure_doubao_client(env=os.environ)
+        self.assertIn("9333", str(ctx.exception))
+
+        # 未运行但找不到可执行文件
+        self.patch(d, "_doubao_process_running", lambda: False)
+        self.patch(d, "_find_doubao_exe", lambda env=None: None)
+        with self.assertRaises(d.DoubaoClientUnavailable) as ctx:
+            d._ensure_doubao_client(env=os.environ)
+        self.assertIn("DOUBAO_EXE", str(ctx.exception))
+
+        # 启动后端口一直不出现：失败也应记住冷却，避免反复拉起
+        exe = os.path.join(self.root, "Doubao.exe")
+        Path(exe).write_bytes(b"MZ")
+        popen = mock.Mock()
+        self.patch(d, "_find_doubao_exe", lambda env=None: exe)
+        self.patch(d.subprocess, "Popen", popen)
+        self.patch(d.time, "sleep", lambda *a: None)
+        self.patch(d, "CDP_READY_TIMEOUT", 0.01)
+        with self.assertRaises(d.DoubaoClientUnavailable) as ctx:
+            d._ensure_doubao_client(env=os.environ)
+        self.assertIn("没有开启调试端口", str(ctx.exception))
+        self.assertEqual(popen.call_count, 1)
+        with self.assertRaises(d.DoubaoClientUnavailable) as ctx:
+            d._ensure_doubao_client(env=os.environ)
+        self.assertIn("不重复拉起", str(ctx.exception))
+        self.assertEqual(popen.call_count, 1)
 
 
 class FlowTests(EnvCase):
@@ -1840,6 +2210,34 @@ class DoubaoEmitAndRunTests(EnvCase):
         self.assertEqual(parse_stdout_json(buf.getvalue())["result"], "ALREADY")
         # _redact 跳过过短片段
         self.assertEqual(d._redact("abc"), "abc")
+
+    def test_upstream_710010702_silent_fails_and_idle_not_ok(self):
+        accounts = make_accounts(1)
+        log = os.path.join(self.root, "doubao.log")
+        self.set_env(DOUBAO_SIGNIN_LOG=log)
+        self.patch(d, "load_doubao_accounts",
+                   lambda **kwargs: (accounts, []))
+        self.patch(d, "_post_once",
+                   lambda *a, **k: {"code": 710010702, "msg": "系统错误"})
+        fake = FakeIdle()
+        self.patch(d, "idle_trigger", fake)
+        code = d.run("silent", once=True)
+        self.assertEqual(code, 1)
+        lines = Path(log).read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(lines), 1)
+        payload = json.loads(lines[0].split("] ", 1)[1])
+        self.assertEqual(payload["result"], "ERROR")
+        self.assertTrue(payload["needs_attention"])
+        self.assertEqual(payload["failed"], 1)
+        self.assertEqual(payload["signed"], 0)
+        self.assertEqual(payload["already"], 0)
+        self.assertEqual(payload["no_task"], 0)
+        self.assertEqual(payload["per_account"][0]["outcome"], "DOUBAO_ERROR")
+        self.assertIn("710010702", payload["report"])
+        self.assertIn("系统错误", payload["report"])
+        self.assertNotIn("无签到任务", payload["report"])
+        self.assertNotIn("session-1-long-value", lines[0])
+        self.assertEqual(fake.records, [("doubao", False)])
 
     def test_idle_helpers_and_run_wrapper(self):
         fake = FakeIdle(skip=True, skipped=True)

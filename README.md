@@ -159,12 +159,12 @@
 
 ### 🫘 豆包多账号签到页
 
-- **豆包**「天天领额度」每日签到（每天 +200 体验额度）在启动后空闲时自动异步预取；切回页面时若超过 1 分钟会静默刷新。请求全部基于本地 Cookie + HTTP，不依赖 Playwright 或浏览器自动化。
+- **豆包**「天天领额度」每日签到（每天 +200 体验额度）在启动后空闲时自动异步预取；切回页面时若超过 1 分钟会静默刷新。状态查询走本地 Cookie + HTTP；真正领取时通过官方豆包电脑版活动页点击「立即签到」（本机 CDP 调试端口默认 `http://127.0.0.1:9222`，需要时自动拉起客户端），不依赖 Playwright 或外部浏览器自动化。点击后会捕获签到响应并用详情接口复核 `checked_in_today=true`，未确认入账就判失败。
 - 4 张指标卡：今日签到、今日获得、连签天数、计划任务；页面下方按账号展示签到详情与状态摘要。
-- **刷新监控**只读；**一键签到**真实写操作、执行前二次确认，逐账号查询，已签到或无签到任务的账号自动跳过；部分账号失败时如实报告失败账号。
-- **从本机导入**：只读扫描豆包电脑版（`%LOCALAPPDATA%\DoubaoWork\User Data`、`%LOCALAPPDATA%\Doubao\User Data` 等）、Chrome、Edge、Brave 的 Cookie 库，默认读 `Default` 配置档，可用 `DOUBAO_PROFILE` 或 `--profile "Profile 1"` 指定。Windows 上用当前用户 DPAPI 解开 `Local State` 中的密钥，再用系统 CNG（或已安装的 `cryptography`）做 AES-256-GCM 解密 `v10` / `v11` Cookie（跳过 `v20`），并按数据库版本处理 Windows 的 32 字节主机哈希前缀；macOS 从钥匙串读取口令，PBKDF2-HMAC-SHA1 派生 AES-128-CBC 密钥后交给 Node（或 `cryptography`）解密。读取前先复制 SQLite 到临时目录，避免锁库。
+- **刷新监控**只读；**一键签到**真实写操作、执行前二次确认，逐账号查询，已签到或无签到任务的账号自动跳过；部分账号失败时如实报告失败账号。上游返回 `710010702` 按系统错误处理，结果仍是 `ERROR`（退出码 1、`needs_attention=true`、静默模式也写日志），不会被当成无任务或成功。
+- **从本机导入**：只读扫描豆包电脑版（`%LOCALAPPDATA%\DoubaoWork\User Data`、`%LOCALAPPDATA%\Doubao\User Data` 等）、Chrome、Edge、Brave 的 Cookie 库，默认读 `Default` 配置档，可用 `DOUBAO_PROFILE` 或 `--profile "Profile 1"` 指定。Windows 上用当前用户 DPAPI 解开 `Local State` 中的密钥，再用系统 CNG（或已安装的 `cryptography`）做 AES-256-GCM 解密 `v10` / `v11` Cookie（跳过 `v20`），并按数据库版本处理 Windows 的 32 字节主机哈希前缀；macOS 从钥匙串读取口令，PBKDF2-HMAC-SHA1 派生 AES-128-CBC 密钥后交给 Node（或 `cryptography`）解密。读取前先复制 SQLite 到临时目录，避免锁库。若本地 Cookie 库读不到或为空，会尝试只读读取正在运行的豆包电脑版登录态（不会为读取而拉起客户端）。
 - **添加账号**：粘贴 `doubao.com` 的 Cookie（至少包含 `sessionid`），可选备注名与设备标识；Cookie 与设备标识在 Windows 上经 DPAPI 加密后写入 `%APPDATA%\Auto-Claim\doubao\accounts.json`，界面与公开接口只返回掩码 / 元数据，不回显 Cookie。账号卡片支持改名与二次确认删除。
-- 账号来源优先级：`DOUBAO_COOKIE` 环境变量 → 本地多账号库 → 未保存账号时临时读取本机登录态（不落盘）。无签到任务（接口返回 `710010702`）会显示「无签到任务」并列出当前实际任务类型，不算失败；登录态失效（`710012001`）会标记为「登录态失效」。
+- 账号来源优先级：`DOUBAO_COOKIE` 环境变量 → 本地多账号库 → 未保存账号时临时读取本机登录态（不落盘）。真正领取前会校验官方客户端当前登录账号与待签账号一致（`sessionid`，或 `sid_tt` + `uid_tt`）；不一致会明确报错，绝不代其它账号点击。没有「每日签到」任务时才显示「无签到任务」并列出当前实际任务类型，不算失败；登录态失效（`710012001`）会标记为「登录态失效」。
 - **计划任务**卡片只操作 `DoubaoDailyCheckin`；使用独立的 `_DOUBAO_LOCK` 和 `doubao_signin.log`，不等待其它模块。
 
 ### 🎨 外观、启动与桌面集成
@@ -438,7 +438,7 @@ python doubao_signin.py doctor              # 离线检查账号与本机登录�
 python doubao_signin.py import-local        # 只读扫描豆包电脑版 / 浏览器并导入账号库
 python doubao_signin.py import-local --profile "Profile 1"
 python doubao_signin.py status              # 查询所有账号的签到状态
-python doubao_signin.py auto                # 多账号签到（已签 / 无任务自动跳过）
+python doubao_signin.py auto                # 多账号签到（已签 / 无任务自动跳过；需要时拉起豆包电脑版）
 python doubao_signin.py auto --dry-run      # 只报告会领到什么
 python doubao_signin.py silent              # 计划任务用，写 doubao_signin.log
 ```
@@ -582,6 +582,8 @@ Windows 上预算必须小于对应计划任务的 `ExecutionTimeLimit`（签到
 | `DOUBAO_COOKIE` | 直接提供 Cookie 串（必须含 `sessionid`），优先级最高，不读账号库 / 浏览器 |
 | `DOUBAO_SEED` | 与 `DOUBAO_COOKIE` 搭配的设备标识种子；留空按 Cookie 自动派生 |
 | `DOUBAO_PROFILE` | 指定浏览器 / 客户端配置档，如 `Default`、`Profile 1`（`import-local` 也可用 `--profile`） |
+| `DOUBAO_CDP_URL` | 官方豆包电脑版 CDP 调试地址，默认 `http://127.0.0.1:9222`；领取签到时连接，必要时按需拉起 |
+| `DOUBAO_EXE` | 指定 `Doubao.exe` 路径；留空时自动查找安装目录 / Windows 注册表 |
 | `DOUBAO_COOKIE_DB` | 直接指定 Cookies SQLite 文件（便携 / 测试用）；可直接指向文件，或配合 Local State |
 | `DOUBAO_LOCAL_STATE` | 指定 `Local State` 文件路径（Windows Cookie 密钥来源） |
 | `DOUBAO_NODE` | macOS AES-128-CBC 解密时使用的 Node 可执行文件 |
@@ -770,7 +772,9 @@ python dashboard/webview/build_exe.py
 | MiniMax 凭据提示过期 / `AUTH_READONLY_EXPIRED` | `access token` 已过期且无法续期；重新登录桌面端或 `minimax_signin.py login` |
 | 豆包导入不到账号 | 先登录豆包电脑版或 Chrome / Edge / Brave，再点 **从本机导入**；也可 **添加账号** 粘贴含 `sessionid` 的 Cookie，或设置 `DOUBAO_COOKIE` |
 | 豆包读取 Cookie 失败 / `v20` | Chrome 等浏览器使用 `v20` 加密 Cookie 时暂不支持自动解密（脚本会跳过并提示）；改用豆包电脑版登录后导入，或在控制台 / `DOUBAO_COOKIE` 手动粘贴 Cookie |
-| 豆包账号显示「无签到任务」 | 接口返回 `710010702`，说明这个账号当前没有开放签到活动（页面会列出实际任务类型），不是脚本失败 |
+| 豆包签到失败 `710010702` | 上游系统错误，**不是**「无签到任务」；会按失败返回 `ERROR`（退出码 1、`needs_attention=true`），静默模式也写日志且不触发空闲冷却，等待下次补领。真正没有每日签到任务会显示「无签到任务」并列出实际任务类型 |
+| 豆包提示未开启调试端口 / 找不到电脑版 | 领取签到需要官方豆包电脑版；脚本会自动查找并拉起 `Doubao.exe --remote-debugging-port=9222`（可用 `DOUBAO_CDP_URL` / `DOUBAO_EXE` 覆盖）。若豆包已在运行，请完全退出（含托盘）后重试，或手动加参数启动 |
+| 豆包提示账号不一致 | 官方客户端当前登录账号必须与待签到账号一致（按 `sessionid` 或 `sid_tt` + `uid_tt` 校验）；多账号需在客户端切换到对应账号后再签，脚本不会代其它账号操作 |
 | macOS 豆包解密失败 | 需要 Node.js（或安装 `cryptography`）完成 AES-128-CBC，并允许钥匙串访问；可设 `DOUBAO_NODE` 指定 Node |
 | MiniMax / 豆包任务安装失败 | 与控制台其它模块一致：在对应页面点 **安装 / 修复** 即可，无独立安装脚本；找不到 `pythonw.exe` 时可退回控制台 exe 自服务入口 |
 | 轮询日志里查不到空跑 | 正常——轮询空跑默认不落盘；设 `WORKBUDDY_GROWTH_LOG_EMPTY=1` 可逐轮记录 |

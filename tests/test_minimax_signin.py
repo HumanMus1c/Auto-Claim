@@ -21,6 +21,21 @@ import minimax_signin as m  # noqa: E402
 
 NOW_MS = 1_800_000_000_000
 
+DESKTOP_IDENTITY = {
+    "user_id": "560579473186934786",
+    "uuid": "4fa4d7ae-f074-43d7-ae00-05572a8107b9",
+    "device_id": "12345678",
+    "os_name": "Windows",
+    "browser_name": "Chrome",
+    "device_memory": "8",
+    "cpu_core_num": "16",
+    "browser_language": "zh-CN",
+    "browser_platform": "Win32",
+    "screen_width": "1920",
+    "screen_height": "1080",
+    "timezone_offset": "28800",
+}
+
 
 def _b64url(data):
     return base64.urlsafe_b64encode(data).decode("ascii").rstrip("=")
@@ -108,7 +123,8 @@ class EnvCase(unittest.TestCase):
         "MINIMAX_UID", "MINIMAX_LEGACY_CONFIG", "MINIMAX_LEGACY_LEVELDB",
         "MINIMAX_LS_LEVELDB", "MINIMAX_LEGACY_ORIGIN", "MINIMAX_SEND_YY",
         "MINIMAX_SIGNIN_LOG", "MINIMAX_SIGNIN_LOG_EMPTY", "MINIMAX_READONLY",
-        "MINIMAX_LEGACY_LEVELDB", "APPDATA", "LOCALAPPDATA", "USERPROFILE",
+        "MINIMAX_DESKTOP_CONFIG", "MINIMAX_UNIQUE_USER_ID",
+        "MINIMAX_TAB_DEVICE_ID", "APPDATA", "LOCALAPPDATA", "USERPROFILE",
     )
 
     def setUp(self):
@@ -919,35 +935,37 @@ class ApiTests(EnvCase):
         get_sig = m.sign_request(1700000000)["x-signature"]
         self.assertEqual(get_sig, hashlib.md5(
             b"1700000000I*7Cf%WZ#S&%1RlZJ&C2").hexdigest())
-        path_query = "/minimax-cloud/api/v1/signin/status?timezone_id=Asia%2FShanghai"
-        yy = m._yy_signature(path_query, "GET", None, 1700000000123)
+        path_query = "/minimax-cloud/api/v1/signin/status"
+        yy = m._yy_signature(path_query, "GET", None, 1700000000000)
         expected_yy = hashlib.md5((
             m._encode_uri_component(path_query) + "_" + "{}"
-            + hashlib.md5(b"1700000000123").hexdigest() + "ooui"
+            + hashlib.md5(b"1700000000000").hexdigest() + "ooui"
         ).encode()).hexdigest()
         self.assertEqual(yy, expected_yy)
         self.assertNotEqual(
-            yy, m._yy_signature(path_query, "POST", '{"a":1}', 1700000000123))
+            yy, m._yy_signature(path_query, "POST", '{"a":1}', 1700000000000))
         self.assertEqual(
-            yy, m._yy_signature(path_query, "POST", "{}", 1700000000123))
+            yy, m._yy_signature(path_query, "POST", "{}", 1700000000000))
+        self.assertEqual(
+            yy, m._yy_signature(path_query, "POST", None, 1700000000000))
         self.assertEqual(m._encode_uri_component("a b/c?d=e&f"),
                          "a%20b%2Fc%3Fd%3De%26f")
 
     def test_origin_tables_and_urls(self):
         self.assertEqual(m.matrix_origin("prod", "cn"),
-                         "https://agent.minimax.cn")
+                         "https://code.minimax.cn")
         self.assertEqual(m.matrix_origin("staging", "cn"),
                          "https://matrix-pre.xaminim.com")
         self.assertEqual(m.matrix_origin("test", "cn"),
                          "https://matrix-test.xaminim.com")
         self.assertEqual(m.matrix_origin("prod", "en"),
-                         "https://agent.minimax.io")
+                         "https://code.minimax.io")
         self.assertEqual(m.matrix_origin("staging", "en"),
                          "https://matrix-overseas-pre.xaminim.com")
         self.assertEqual(m.matrix_origin("test", "en"),
                          "https://matrix-overseas-test.xaminim.com")
         self.assertEqual(m.matrix_origin("weird", "xx"),
-                         "https://agent.minimax.io")
+                         "https://code.minimax.io")
         self.assertEqual(m.account_origin("prod", "cn"),
                          "https://account.minimax.cn")
         self.assertEqual(m.account_origin("staging", "cn"),
@@ -961,17 +979,107 @@ class ApiTests(EnvCase):
         self.assertEqual(m.account_origin("test", "en"),
                          "https://account-overseas-test.xaminim.com")
         self.assertEqual(
-            m.status_url("https://agent.minimax.cn"),
-            "https://agent.minimax.cn/minimax-cloud/api/v1/signin/status"
+            m.status_url("https://code.minimax.cn"),
+            "https://code.minimax.cn/minimax-cloud/api/v1/signin/status")
+        self.assertEqual(
+            m.claim_url("https://code.minimax.cn"),
+            "https://code.minimax.cn/minimax-cloud/api/v1/signin/claim")
+        self.assertEqual(
+            m.status_url("https://agent.minimaxi.com", m.CHECKIN_TZ),
+            "https://agent.minimaxi.com/minimax-cloud/api/v1/signin/status"
             "?timezone_id=Asia%2FShanghai")
         self.assertEqual(
-            m.claim_url("https://agent.minimax.cn"),
-            "https://agent.minimax.cn/minimax-cloud/api/v1/signin/claim"
+            m.claim_url("https://agent.minimaxi.com", m.CHECKIN_TZ),
+            "https://agent.minimaxi.com/minimax-cloud/api/v1/signin/claim"
             "?timezone_id=Asia%2FShanghai")
         self.assertEqual(
-            m.credits_url("https://agent.minimax.cn", 2, 50),
-            "https://agent.minimax.cn/minimax-cloud/api/v1/credit/details"
+            m.credits_url("https://code.minimax.cn", 2, 50),
+            "https://code.minimax.cn/minimax-cloud/api/v1/credit/details"
             "?page=2&page_size=50")
+
+    def test_desktop_params_order_and_apply(self):
+        params = m.desktop_query_params(
+            NOW_MS, identity=DESKTOP_IDENTITY, region="cn")
+        self.assertEqual([key for key, _ in params], [
+            "device_platform", "biz_id", "app_id", "version_code", "unix",
+            "timezone_offset", "is_desktop", "desktop_version",
+            "sys_language", "lang", "uuid", "device_id", "os_name",
+            "browser_name", "device_memory", "cpu_core_num",
+            "browser_language", "browser_platform", "user_id",
+            "screen_width", "screen_height", "client",
+        ])
+        values = dict(params)
+        self.assertEqual(values["unix"], str(NOW_MS))
+        self.assertEqual(values["biz_id"], "3")
+        self.assertEqual(values["app_id"], "3001")
+        self.assertEqual(values["version_code"], "22201")
+        self.assertEqual(values["desktop_version"], "3.1.30")
+        self.assertEqual(values["timezone_offset"], "28800")
+        self.assertEqual(values["uuid"], DESKTOP_IDENTITY["uuid"])
+        self.assertEqual(values["user_id"], DESKTOP_IDENTITY["user_id"])
+        self.assertEqual(values["client"], "desktop")
+        self.assertEqual(values["sys_language"], "zh")
+        self.assertEqual(values["lang"], "zh")
+
+        url = m.apply_desktop_params(
+            "https://code.minimax.cn/minimax-cloud/api/v1/credit/details"
+            "?page=1&page_size=2&client=web&unix=1",
+            NOW_MS, identity=DESKTOP_IDENTITY, region="cn")
+        split = urllib.parse.urlsplit(url)
+        self.assertEqual(split.path,
+                         "/minimax-cloud/api/v1/credit/details")
+        query = urllib.parse.parse_qsl(split.query, keep_blank_values=True)
+        self.assertEqual(query[:2], [("page", "1"), ("page_size", "2")])
+        self.assertEqual(query[2:], params)
+        self.assertEqual(len(query), len(params) + 2)
+
+        en = dict(m.desktop_query_params(
+            NOW_MS, identity=DESKTOP_IDENTITY, region="en"))
+        self.assertEqual(en["sys_language"], "en")
+        self.assertEqual(en["lang"], "en")
+
+    def test_desktop_identity_reads_config_and_leveldb(self):
+        folder = os.path.join(self.appdata, "MiniMax")
+        write_json(os.path.join(folder, "minimax-agent-cn-config.json"), {
+            "sharedUser": {
+                "realUserID": "560579473186934786",
+                "userID": "u-1",
+                "deviceID": "dev-1",
+                "accessToken": "secret-token-must-not-leak",
+            },
+            "tokens": {"accessToken": "secret-token-must-not-leak"},
+        })
+        leveldb = os.path.join(folder, "Local Storage", "leveldb")
+        os.makedirs(leveldb, exist_ok=True)
+        raw = (b"meta\x00UNIQUE_USER_ID\x01\x0d\x09\x3f\xf0>\x01"
+               b"4fa4d7ae-f074-43d7-ae00-05572a8107b9\x0b\x00"
+               b"USER_HARD_WARE_INFO\x01\x0e\x00\x00\x00\x00\x00\x00"
+               b"\x01560579473186934786")
+        with open(os.path.join(leveldb, "000005.ldb"), "wb") as handle:
+            handle.write(raw)
+        identity = m.desktop_identity(self.ns("prod", "cn"))
+        self.assertEqual(identity["user_id"], "560579473186934786")
+        self.assertEqual(identity["uuid"],
+                         "4fa4d7ae-f074-43d7-ae00-05572a8107b9")
+        self.assertRegex(identity["device_id"], r"^\d{8}$")
+        self.assertEqual(identity["os_name"], "Windows")
+        self.assertEqual(identity["browser_name"], "Chrome")
+        self.assertEqual(identity["browser_platform"], "Win32")
+        self.assertNotIn("secret-token-must-not-leak",
+                         json.dumps(identity))
+        # 显式环境变量优先；uid 参数最高优先。
+        self.set_env(MINIMAX_UID="111", MINIMAX_UNIQUE_USER_ID="env-uuid",
+                     MINIMAX_TAB_DEVICE_ID="87654321")
+        identity = m.desktop_identity(self.ns("prod", "cn"), uid="999")
+        self.assertEqual(identity["user_id"], "999")
+        self.assertEqual(identity["uuid"], "env-uuid")
+        self.assertEqual(identity["device_id"], "87654321")
+        # staging 读带后缀的配置文件
+        write_json(os.path.join(folder, "minimax-agent-cn-config-staging.json"), {
+            "sharedUser": {"realUserID": "777"}})
+        self.set_env(MINIMAX_UID=None)
+        identity = m.desktop_identity(self.ns("staging", "cn"))
+        self.assertEqual(identity["user_id"], "777")
 
     def test_normalize_panel_and_describe(self):
         raw = {
@@ -1021,36 +1129,71 @@ class ApiTests(EnvCase):
             FakeResponse(200, b'{"data":{"ok":true}}'),
         ])
         self.patch(m.urllib.request, "build_opener", lambda *a, **k: opener)
-        clock = iter([NOW_MS, NOW_MS + 5000])
+        self.patch(m, "desktop_identity",
+                   lambda *a, **k: dict(DESKTOP_IDENTITY))
+        clock = iter([NOW_MS + 123, NOW_MS + 5123])
         self.patch(m, "_now_ms", lambda: next(clock))
         status, payload, raw = m.fetch_keeping_auth(
             "https://agent.minimax.cn/a", "GET", token="tok-1")
         self.assertEqual(status, 200)
         self.assertEqual(payload, {"data": {"ok": True}})
         self.assertEqual(len(opener.requests), 2)
+        q1 = NOW_MS
+        q2 = NOW_MS + 5000
         first = opener.requests[0]
-        self.assertEqual(first.full_url, "https://agent.minimax.cn/a")
+        expected_url = m.apply_desktop_params(
+            "https://agent.minimax.cn/a", q1,
+            identity=DESKTOP_IDENTITY, region="cn")
+        self.assertEqual(first.full_url, expected_url)
         headers = _req_headers(first)
         self.assertEqual(headers["authorization"], "Bearer tok-1")
-        self.assertEqual(headers["accept"], "application/json")
+        self.assertEqual(headers["accept"],
+                         "application/json, text/plain, */*")
         self.assertEqual(headers["user-agent"], m.DESKTOP_USER_AGENT)
-        self.assertEqual(headers["x-mavis-desktop-channel"], "desktop")
-        self.assertEqual(headers["x-timestamp"], str(NOW_MS // 1000))
+        self.assertEqual(headers["origin"], "https://agent.minimax.cn")
+        self.assertEqual(headers["referer"], "https://agent.minimax.cn/")
+        self.assertEqual(headers["accept-language"], "zh-CN")
+        self.assertNotIn("x-mavis-desktop-channel", headers)
+        self.assertNotIn("token", headers)
+        self.assertNotIn("content-type", headers)
+        self.assertEqual(headers["x-timestamp"], str(q1 // 1000))
         self.assertEqual(
             headers["x-signature"],
-            hashlib.md5(("%d%s" % (NOW_MS // 1000, m.SIGN_SALT)).encode()
+            hashlib.md5(("%d%s" % (q1 // 1000, m.SIGN_SALT)).encode()
                         ).hexdigest())
-        self.assertNotIn("yy", headers)
-        self.assertNotIn("token", headers)
+        split = urllib.parse.urlsplit(first.full_url)
+        path_query = split.path + "?" + split.query
+        expected_yy = hashlib.md5((
+            m._encode_uri_component(path_query) + "_{}"
+            + hashlib.md5(str(q1).encode()).hexdigest() + "ooui"
+        ).encode()).hexdigest()
+        self.assertEqual(headers["yy"], expected_yy)
+
         second = opener.requests[1]
-        self.assertEqual(second.full_url, "https://agent.minimax.cn/b?x=1")
+        expected_url2 = m.apply_desktop_params(
+            "https://agent.minimax.cn/b?x=1", q2,
+            identity=DESKTOP_IDENTITY, region="cn")
+        self.assertEqual(second.full_url, expected_url2)
+        query2 = urllib.parse.parse_qsl(
+            urllib.parse.urlsplit(second.full_url).query)
+        self.assertEqual(query2[0], ("x", "1"))
+        self.assertEqual([k for k, _ in query2[1:]],
+                         [k for k, _ in m.desktop_query_params(
+                             q2, identity=DESKTOP_IDENTITY, region="cn")])
         headers2 = _req_headers(second)
         self.assertEqual(headers2["authorization"], "Bearer tok-1")
-        self.assertEqual(headers2["x-timestamp"], str((NOW_MS + 5000) // 1000))
+        self.assertEqual(headers2["x-timestamp"], str(q2 // 1000))
         self.assertEqual(
             headers2["x-signature"],
-            hashlib.md5(("%d%s" % ((NOW_MS + 5000) // 1000,
-                                   m.SIGN_SALT)).encode()).hexdigest())
+            hashlib.md5(("%d%s" % (q2 // 1000, m.SIGN_SALT)).encode()
+                        ).hexdigest())
+        split2 = urllib.parse.urlsplit(second.full_url)
+        path_query2 = split2.path + "?" + split2.query
+        expected_yy2 = hashlib.md5((
+            m._encode_uri_component(path_query2) + "_{}"
+            + hashlib.md5(str(q2).encode()).hexdigest() + "ooui"
+        ).encode()).hexdigest()
+        self.assertEqual(headers2["yy"], expected_yy2)
 
     def test_fetch_keeping_auth_303_post_to_get_and_legacy_headers(self):
         opener = FakeOpener([
@@ -1060,6 +1203,8 @@ class ApiTests(EnvCase):
             FakeResponse(200, b'{"ok":1}'),
         ])
         self.patch(m.urllib.request, "build_opener", lambda *a, **k: opener)
+        self.patch(m, "desktop_identity",
+                   lambda *a, **k: dict(DESKTOP_IDENTITY))
         clock = iter([NOW_MS, NOW_MS + 1000])
         self.patch(m, "_now_ms", lambda: next(clock))
         status, payload, _ = m.fetch_keeping_auth(
@@ -1069,15 +1214,31 @@ class ApiTests(EnvCase):
         post = opener.requests[0]
         self.assertEqual(post.get_method(), "POST")
         self.assertEqual(post.data, b"{}")
+        self.assertTrue(post.full_url.startswith(
+            "https://agent.minimax.cn/claim?device_platform=web&"))
         post_headers = _req_headers(post)
         self.assertEqual(post_headers["content-type"], "application/json")
+        self.assertEqual(post_headers["accept-language"], "zh-CN")
+        self.assertEqual(post_headers["origin"], "https://agent.minimax.cn")
+        self.assertEqual(post_headers["referer"],
+                         "https://agent.minimax.cn/")
+        self.assertNotIn("x-mavis-desktop-channel", post_headers)
         self.assertEqual(
             post_headers["x-signature"],
             hashlib.md5(("%d%s{}" % (NOW_MS // 1000, m.SIGN_SALT)).encode()
                         ).hexdigest())
+        post_split = urllib.parse.urlsplit(post.full_url)
+        post_path_query = post_split.path + "?" + post_split.query
+        self.assertEqual(post_headers["yy"], hashlib.md5((
+            m._encode_uri_component(post_path_query) + "_{}"
+            + hashlib.md5(str(NOW_MS).encode()).hexdigest() + "ooui"
+        ).encode()).hexdigest())
+
         get = opener.requests[1]
         self.assertEqual(get.get_method(), "GET")
         self.assertIsNone(get.data)
+        self.assertTrue(get.full_url.startswith(
+            "https://agent.minimax.cn/result?device_platform=web&"))
         get_headers = _req_headers(get)
         self.assertNotIn("content-type", get_headers)
         self.assertEqual(get_headers["authorization"], "Bearer tok")
@@ -1085,23 +1246,33 @@ class ApiTests(EnvCase):
             get_headers["x-signature"],
             hashlib.md5(("%d%s" % ((NOW_MS + 1000) // 1000,
                                    m.SIGN_SALT)).encode()).hexdigest())
+        get_split = urllib.parse.urlsplit(get.full_url)
+        get_path_query = get_split.path + "?" + get_split.query
+        self.assertEqual(get_headers["yy"], hashlib.md5((
+            m._encode_uri_component(get_path_query) + "_{}"
+            + hashlib.md5(str(NOW_MS + 1000).encode()).hexdigest() + "ooui"
+        ).encode()).hexdigest())
 
-        # 旧版 JWT：token 头 + x-user-id + yy + origin/referer
+        # 旧版 JWT：token 头 + x-user-id + yy + origin/referer，不追加桌面公参
         opener = FakeOpener([FakeResponse(200, b'{"ok":true}')])
         self.patch(m.urllib.request, "build_opener", lambda *a, **k: opener)
         self.patch(m, "_now_ms", lambda: NOW_MS)
-        url = m.status_url(m.LEGACY_ORIGIN)
+        url = m.status_url(m.LEGACY_ORIGIN, m.CHECKIN_TZ)
         status, payload, _ = m.fetch_keeping_auth(
             url, "GET", token="jwt-token", legacy=True, uid="uid-7")
         self.assertEqual(payload, {"ok": True})
         request = opener.requests[0]
+        self.assertEqual(request.full_url, url)
         headers = _req_headers(request)
         self.assertEqual(headers["authorization"], "Bearer jwt-token")
         self.assertEqual(headers["token"], "jwt-token")
         self.assertEqual(headers["x-user-id"], "uid-7")
+        self.assertEqual(headers["user-agent"], m.DESKTOP_USER_AGENT)
+        self.assertEqual(headers["x-mavis-desktop-channel"], "desktop")
         self.assertEqual(headers["origin"], "https://agent.minimaxi.com")
         self.assertEqual(headers["referer"], "https://agent.minimaxi.com/")
-        path_query = "/minimax-cloud/api/v1/signin/status?timezone_id=Asia%2FShanghai"
+        path_query = ("/minimax-cloud/api/v1/signin/status"
+                      "?timezone_id=Asia%2FShanghai")
         expected_yy = hashlib.md5((
             m._encode_uri_component(path_query) + "_{}"
             + hashlib.md5(str(NOW_MS).encode()).hexdigest() + "ooui"
@@ -1242,15 +1413,16 @@ class ApiTests(EnvCase):
         api.return_value = {"base_resp": {"status_code": 0},
                             "data": panel_data}
         fetched = m.fetch_panel(ns, "tok")
-        self.assertEqual(fetched["origin"], "https://agent.minimax.cn")
+        self.assertEqual(fetched["origin"], "https://code.minimax.cn")
         self.assertEqual(fetched["timeZone"], "Asia/Shanghai")
         self.assertEqual(fetched["panel"]["today"]["dayNo"], 2)
         self.assertTrue(fetched["panel"]["claimable"])
         args = api.call_args
         self.assertEqual(args.args[2],
-                         "https://agent.minimax.cn/minimax-cloud/api/v1/"
-                         "signin/status?timezone_id=Asia%2FShanghai")
+                         "https://code.minimax.cn/minimax-cloud/api/v1/"
+                         "signin/status")
         self.assertEqual(args.kwargs["retry"], True)
+        self.assertFalse(args.kwargs["legacy"])
 
         api.return_value = {"base_resp": {"status_code": 1022100011,
                                           "status_msg": "not login"},
@@ -1264,11 +1436,13 @@ class ApiTests(EnvCase):
             m.fetch_panel(ns, "tok")
         self.assertEqual(ctx.exception.code, "BAD_RESPONSE")
 
-        # 旧版 origin
+        # 旧版 origin 保留 timezone_id
         api.return_value = {"base_resp": {"status_code": 0}, "data": panel_data}
         m.fetch_panel(ns, "jwt", legacy=True, uid="u")
         self.assertTrue(api.call_args.args[2].startswith(
             "https://agent.minimaxi.com/minimax-cloud/api/v1/signin/status"))
+        self.assertIn("?timezone_id=Asia%2FShanghai",
+                      api.call_args.args[2])
 
         # claim
         api.reset_mock()
@@ -1288,8 +1462,9 @@ class ApiTests(EnvCase):
         self.assertEqual(claimed["panel"]["today"]["dayNo"], 2)
         self.assertEqual(api.call_args.args[3], "POST")
         self.assertEqual(api.call_args.kwargs["body"], "{}")
-        self.assertIn("/signin/claim?timezone_id=Asia%2FShanghai",
-                      api.call_args.args[2])
+        self.assertEqual(api.call_args.args[2],
+                         "https://code.minimax.cn/minimax-cloud/api/v1/"
+                         "signin/claim")
         api.return_value = {"base_resp": {"status_code": 0},
                             "data": {"claim_result": 2, "day_no": 2}}
         second = m.claim(ns, "tok")
@@ -1338,11 +1513,11 @@ class ApiTests(EnvCase):
         second_url = api.call_args_list[1].args[2]
         self.assertEqual(
             first_url,
-            "https://agent.minimax.io/minimax-cloud/api/v1/credit/details"
+            "https://code.minimax.io/minimax-cloud/api/v1/credit/details"
             "?page=1&page_size=2")
         self.assertEqual(
             second_url,
-            "https://agent.minimax.io/minimax-cloud/api/v1/credit/details"
+            "https://code.minimax.io/minimax-cloud/api/v1/credit/details"
             "?page=2&page_size=2")
 
         # 单页 data.details 兼容 + 总数缺省
