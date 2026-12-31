@@ -258,6 +258,80 @@ function testTaskAlertAckClearsBanner() {
   assert.strictEqual(h.el('svcAlert').hidden, true, '清掉记录后提示要收起');
 }
 
+function testTaskAlertSeverityLevels() {
+  const h = boot();
+  const today = h.context.traeLocalDate();
+  const paint = (record) => {
+    vm.runInContext(
+      'TASK_ALERTS.trae = ' + JSON.stringify(record)
+        + "; paintServiceAlert('tsvcAlert');", h.context);
+    return h.el('tsvcAlert');
+  };
+
+  let el = paint({
+    kind: 'trae', task: 'TraeDailyCheckin', at: today + ' 08:05:02',
+    report: '网络超时',
+  });
+  assert.strictEqual(el.className, 'svc-alert warn',
+    '当日未恢复、后续还会重试的失败降为 warning');
+
+  el = paint({
+    kind: 'trae', task: 'TraeDailyCheckin', at: today + ' 08:05:02',
+    report: '网络超时', retry_report: '重试成功', recovered: true,
+  });
+  assert.strictEqual(el.className, 'svc-alert info',
+    '自动恢复成功降为 info');
+
+  el = paint({
+    kind: 'trae', task: 'TraeDailyCheckin', at: '2020-01-01 00:00:00',
+    report: '登录态已失效',
+  });
+  assert.strictEqual(el.className, 'svc-alert err',
+    '跨日仍未恢复才保留红色 error');
+
+  vm.runInContext(
+    "delete TASK_ALERTS.trae; paintServiceAlert('tsvcAlert');", h.context);
+  assert.strictEqual(el.hidden, true);
+  assert.strictEqual(el.className, 'svc-alert', '收起后恢复基础类名');
+}
+
+function testTaskAlertSeverityLevels() {
+  const h = boot();
+  const today = h.context.traeLocalDate();
+  const paint = (record) => {
+    vm.runInContext(
+      'TASK_ALERTS.trae = ' + JSON.stringify(record)
+        + "; paintServiceAlert('tsvcAlert');", h.context);
+    return h.el('tsvcAlert');
+  };
+
+  let el = paint({
+    kind: 'trae', task: 'TraeDailyCheckin', at: today + ' 08:05:02',
+    report: '网络超时',
+  });
+  assert.strictEqual(el.className, 'svc-alert warn',
+    '当日未恢复、后续还会重试的失败降为 warning');
+
+  el = paint({
+    kind: 'trae', task: 'TraeDailyCheckin', at: today + ' 08:05:02',
+    report: '网络超时', retry_report: '重试成功', recovered: true,
+  });
+  assert.strictEqual(el.className, 'svc-alert info',
+    '自动恢复成功降为 info');
+
+  el = paint({
+    kind: 'trae', task: 'TraeDailyCheckin', at: '2020-01-01 00:00:00',
+    report: '登录态已失效',
+  });
+  assert.strictEqual(el.className, 'svc-alert err',
+    '跨日仍未恢复才保留红色 error');
+
+  vm.runInContext(
+    "delete TASK_ALERTS.trae; paintServiceAlert('tsvcAlert');", h.context);
+  assert.strictEqual(el.hidden, true);
+  assert.strictEqual(el.className, 'svc-alert', '收起后恢复基础类名');
+}
+
 const TESTS = [
   ['安装失败给出可读提示与解决办法', testInstallFailureShowsReadableHint],
   ['缺少 hint 时按 code 兜底', testHintFallsBackToCode],
@@ -267,6 +341,7 @@ const TESTS = [
   ['渲染状态失败时卡片显示提示', testStatusRenderShowsAlert],
   ['计划任务失败展示原文、恢复结果与操作', testTaskAlertShowsReportAndActions],
   ['清掉记录后任务提示收起', testTaskAlertAckClearsBanner],
+  ['计划任务提示按恢复状态分级着色', testTaskAlertSeverityLevels],
 ];
 
 let failed = 0;

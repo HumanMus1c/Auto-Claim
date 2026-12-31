@@ -729,6 +729,19 @@ main {
   font-weight: 600;
 }
 
+/* 自动恢复的提示用 info 蓝，当日仍可交给后续计划点重试的失败用 warn 黄；
+ * 只有跨日仍未恢复（红色）才当作需要用户处理的问题。 */
+.svc-alert.warn {
+  border-color: color-mix(in srgb, var(--warn) 45%, transparent);
+  background: color-mix(in srgb, var(--warn) 9%, transparent);
+}
+.svc-alert.warn strong { color: var(--warn); }
+.svc-alert.info {
+  border-color: color-mix(in srgb, var(--accent) 38%, transparent);
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+}
+.svc-alert.info strong { color: var(--accent); }
+
 .svc-alert-hint { color: var(--text); }
 .svc-alert-extra { color: var(--text-dim); font-size: 11.5px; }
 .svc-alert-actions {

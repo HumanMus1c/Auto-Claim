@@ -2874,50 +2874,62 @@ const SVC_ALERTS = {};
 
 /* 计划任务在后台跑失败后写下的记录（后端 service-alerts）。
  * 与 SVC_ALERTS 分开存：前者是「安装/读取失败」的即时反馈，后者是
- * 「昨夜 00:05 签到失败了、重试结果如何」，生命周期长得多，
- * 需要按钮和原文，直到用户点「知道了」才消失。 */
+ * 「昨夜 00:05 签到失败了、重试结果如何」。记录在用户点「知道了」或
+ * 后续计划任务成功（后端自动清除）前保留，并按状态分级着色：
+ *   info —— 已自动恢复；warn —— 当日失败、仍有后续重试；
+ *   err  —— 跨日仍未恢复，需要处理。 */
 const TASK_ALERTS = {};
 const TASK_ALERT_TARGETS = {
   workbuddy: {
     el: 'svcAlert',
     log: (text) => appendLog(text, 'err'),
-    dot: () => wbSetDot('err', '计划任务执行失败，详见日志'),
+    dot: (level) => wbSetDot(level || 'err', '计划任务执行失败，详见日志'),
   },
   qoder: {
     el: 'qsvcAlert',
     log: (text) => appendQoderLog(text, 'err'),
-    dot: () => qoderSetDot('err', '计划任务执行失败，详见日志'),
+    dot: (level) => qoderSetDot(level || 'err', '计划任务执行失败，详见日志'),
   },
   trae: {
     el: 'tsvcAlert',
     log: (text) => appendTraeLog(text, 'err'),
-    dot: () => traeSetDot('err', '计划任务执行失败，详见日志'),
+    dot: (level) => traeSetDot(level || 'err', '计划任务执行失败，详见日志'),
   },
   'workbuddy-ai': {
     el: 'wbaiSvcAlert',
     log: (text) => appendWbaiLog(text, 'err'),
-    dot: () => wbaiSetDot('err', '计划任务执行失败，详见日志'),
+    dot: (level) => wbaiSetDot(level || 'err', '计划任务执行失败，详见日志'),
   },
   minimax: {
     el: 'msvcAlert',
     log: (text) => appendMinimaxLog(text, 'err'),
-    dot: () => minimaxSetDot('err', '计划任务执行失败，详见日志'),
+    dot: (level) => minimaxSetDot(level || 'err', '计划任务执行失败，详见日志'),
   },
   doubao: {
     el: 'dsvcAlert',
     log: (text) => appendDoubaoLog(text, 'err'),
-    dot: () => doubaoSetDot('err', '计划任务执行失败，详见日志'),
+    dot: (level) => doubaoSetDot(level || 'err', '计划任务执行失败，详见日志'),
   },
 };
 const ALERT_EL_KIND = { svcAlert: 'workbuddy', qsvcAlert: 'qoder', tsvcAlert: 'trae',
   wbaiSvcAlert: 'workbuddy-ai', msvcAlert: 'minimax', dsvcAlert: 'doubao' };
 const ANNOUNCED_ALERTS = new Set();
 
+/* 状态卡片分级：自动恢复降为 info；当日未恢复仍可交给后续计划点重试，
+ * 用 warn；跨日仍未恢复才保留红色 err，避免一次瞬时失败常驻红条。 */
+function taskAlertLevel(item) {
+  if (item && item.recovered === true) return 'info';
+  const when = String((item && item.at) || '').slice(0, 10);
+  if (when && when < traeLocalDate()) return 'err';
+  return 'warn';
+}
+
 function taskAlertInfo(kind, item) {
   const recovered = item.recovered === true;
   const when = item.at || '';
   const name = item.task || '计划任务';
   const info = {
+    level: taskAlertLevel(item),
     title: (recovered ? name + ' 已自动恢复' : name + ' 签到失败')
       + (when ? '（' + when + '）' : ''),
     hint: item.report || '计划任务执行失败，详见日志。',
@@ -2981,7 +2993,8 @@ function announceTaskAlert(item) {
   } else if (item.retry_report) {
     target.log('【计划任务】重试未成功：' + item.retry_report);
   }
-  if (item.recovered !== true) target.dot();
+  const level = taskAlertLevel(item);
+  if (level !== 'info') target.dot(level);
 }
 
 async function taskAlertRetry(kind) {
@@ -3039,6 +3052,8 @@ function paintServiceAlert(elId) {
   const task = kind ? TASK_ALERTS[kind] : null;
   const info = task ? taskAlertInfo(kind, task) : SVC_ALERTS[elId];
   el.textContent = '';
+  const level = (info && info.level) || 'err';
+  el.className = info ? 'svc-alert ' + level : 'svc-alert';
   if (!info) {
     el.hidden = true;
     return;

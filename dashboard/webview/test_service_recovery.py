@@ -93,8 +93,34 @@ class FailureDetectionTest(unittest.TestCase):
         self.assertIn("退出码 1", got["report"])
         self.assertNotIn("旧报错", got["report"])
 
+    def test_previous_run_log_is_not_reused_when_run_start_time_known(self):
+        """本轮静默成功不写日志：上一轮失败即使只有几秒前也不能再报一次。"""
+        tail = {"result": "AUTH_ERROR", "report": "上一轮失败"}
+        with mock.patch.object(app, "_last_log_payload", return_value=tail), \
+             mock.patch.object(app.os.path, "getmtime", return_value=1000.0):
+            got = app._service_failure("trae", 0, "", started_at=2000.0)
+        self.assertIsNone(got)
+
 
 class RetryBudgetTest(unittest.TestCase):
+
+    def test_skipped_idle_cooldown_is_not_a_recovery(self):
+        """空闲冷却把重试挡下时退出码为 0，不能误记成已恢复。"""
+        with mock.patch.object(app.Api, "_invoke",
+                               return_value=(0, "", "")), \
+             mock.patch.object(app, "_idle_skipped", return_value=True):
+            code, report = app._retry_service_action("workbuddy", "silent", 10)
+        self.assertIsNone(code)
+        self.assertIn("跳过", report)
+
+    def test_zero_exit_error_result_is_not_a_recovery(self):
+        """脚本以 0 退出但 result 仍是 ERROR：重试不算恢复成功。"""
+        stdout = json.dumps({"result": "ERROR", "report": "HTTP 500"})
+        with mock.patch.object(app.Api, "_invoke",
+                               return_value=(0, stdout, "")):
+            code, report = app._retry_service_action("workbuddy", "silent", 10)
+        self.assertIsNone(code)
+        self.assertEqual(report, "HTTP 500")
 
     def test_skips_when_no_time_left(self):
         code, report = app._retry_service_action("workbuddy", "silent", 540)
@@ -206,6 +232,28 @@ class HandleFailureTest(unittest.TestCase):
         self.assertEqual(order[:2], ["write", "surface"])
         self.assertEqual(order[-1], "write")
 
+    def test_clean_success_clears_stale_alert(self):
+        """后续计划任务跑成功：清掉旧失败记录，避免红条跨日残留。"""
+        with mock.patch.object(app, "_service_failure", return_value=None), \
+             mock.patch.object(app, "_last_log_payload", return_value=None), \
+             mock.patch.object(app, "_clear_service_alert") as clear:
+            code = app._handle_service_failure("workbuddy", "silent", 0, "", 3.0)
+        self.assertEqual(code, 0)
+        clear.assert_called_once_with("workbuddy")
+
+    def test_locked_skip_does_not_clear_existing_alert(self):
+        """等锁超时跳过本轮：没产生新结论，不能把旧失败记录清掉。"""
+        tail = {"result": "SKIPPED",
+                "report": "另一个签到进程正在运行，本轮跳过"}
+        with mock.patch.object(app, "_last_log_payload", return_value=tail), \
+             mock.patch.object(app.os.path, "getmtime", return_value=2e9), \
+             mock.patch.object(app, "_clear_service_alert") as clear, \
+             mock.patch.object(app, "_write_service_alert") as write:
+            code = app._handle_service_failure("workbuddy", "silent", 0, "", 3.0)
+        self.assertEqual(code, 0)
+        clear.assert_not_called()
+        write.assert_not_called()
+
     def test_growth_only_failure_is_not_treated_as_credential_problem(self):
         """签到已成功、成长中心报错：不重导凭据、不重试、不弹窗，退出码归零。"""
         degraded = {"result": "ALREADY", "exit": 1, "degraded": True,
@@ -216,6 +264,7 @@ class HandleFailureTest(unittest.TestCase):
              mock.patch.object(app, "_retry_service_action") as retry, \
              mock.patch.object(app, "_surface_console") as surface, \
              mock.patch.object(app, "_write_service_alert") as alert, \
+             mock.patch.object(app, "_clear_service_alert") as clear, \
              mock.patch.object(app, "_append_log", side_effect=logs.append):
             code = app._handle_service_failure("workbuddy", "silent", 1, "", 5.0)
         self.assertEqual(code, 0)
@@ -223,6 +272,7 @@ class HandleFailureTest(unittest.TestCase):
         retry.assert_not_called()
         surface.assert_not_called()
         alert.assert_not_called()
+        clear.assert_called_once_with("workbuddy")
         self.assertTrue(logs)
         self.assertIn("HTTP 403", logs[0])
 

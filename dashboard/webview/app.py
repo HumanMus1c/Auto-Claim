@@ -3918,28 +3918,53 @@ def _log_age(kind):
         return 1e9
 
 
-def _service_failure(kind, code, stdout=""):
+def _service_run_payload(kind, code, stdout="", started_at=None):
+    """取本轮运行的结果 JSON；拿不到可信结果时返回空字典。"""
+    payload = (Api._parse_payload(stdout or "") or {})
+    if payload:
+        return payload
+    tail = _last_log_payload(kind)
+    # 只认本轮写入的日志：可能是上一次失败的残留，拿它当这次的原因会误导。
+    if started_at is None:
+        fresh = _log_age(kind) < 600
+    else:
+        try:
+            fresh = (os.path.getmtime(_service_log_path(kind))
+                     >= float(started_at) - 1)
+        except (OSError, TypeError, ValueError):
+            fresh = False
+    # 什么时候可以直接采信这条日志：
+    #   - 它自己标了 needs_attention（这一轮确实有事没做成），或
+    #   - 它就是一条失败结论（AUTH_ERROR 之类，有些脚本仍以 0 退出）。
+    # 退出码非零、日志却是一条干净的成功记录时才不采信：那更可能是
+    # 「写完成功日志后进程崩了」，套用成功文案会误导。
+    usable = bool(tail) and fresh and (
+        code == 0
+        or bool(tail.get("needs_attention"))
+        or str(tail.get("result") or "") in FAIL_RESULTS)
+    return tail if usable else {}
+
+
+def _service_run_skipped(kind, code, stdout="", started_at=None):
+    """本轮是否因等锁超时被跳过（没产生新结论，不能算成功）。"""
+    if code != 0:
+        return False
+    payload = _service_run_payload(kind, code, stdout, started_at)
+    return str(payload.get("result") or "") == "SKIPPED"
+
+
+def _service_failure(kind, code, stdout="", started_at=None):
     """判断这次运行算不算失败，并取出可展示的原文。
 
     除了退出码，还要看 result：脚本对「凭据过期」这类可预期失败有时仍以
     0 退出，只看退出码会漏报。反过来，0 退出时只看日志最后一行也不行——
     那可能是上一次失败的残留，所以要求日志是刚写入的。
+
+    ``started_at`` 是本轮开始时的 wall clock：静默成功不会写日志，只有
+    日志的修改时间不早于本轮开始，才能把它当成这一轮的失败结论。未提供时
+    退回 600 秒的保守窗口（兼容直接调用与旧测试）。
     """
-    payload = (Api._parse_payload(stdout or "") or {})
-    if not payload:
-        tail = _last_log_payload(kind)
-        # 只认刚写入的日志：可能是上一次失败的残留，拿它当这次的原因会误导。
-        fresh = _log_age(kind) < 600
-        # 什么时候可以直接采信这条日志：
-        #   - 它自己标了 needs_attention（这一轮确实有事没做成），或
-        #   - 它就是一条失败结论（AUTH_ERROR 之类，有些脚本仍以 0 退出）。
-        # 退出码非零、日志却是一条干净的成功记录时才不采信：那更可能是
-        # 「写完成功日志后进程崩了」，套用成功文案会误导。
-        usable = bool(tail) and fresh and (
-            code == 0
-            or bool(tail.get("needs_attention"))
-            or str(tail.get("result") or "") in FAIL_RESULTS)
-        payload = tail if usable else {}
+    payload = _service_run_payload(kind, code, stdout, started_at)
     result = str(payload.get("result") or "")
     failed = code != 0 or result in FAIL_RESULTS
     if not failed:
@@ -4040,7 +4065,10 @@ def _retry_service_action(kind, action, elapsed):
                       % elapsed)
     budget = int(min(budget, 240))
 
-    if kind in ("workbuddy", "workbuddy-ai"):
+    started_at = time.time()
+    is_workbuddy = kind in ("workbuddy", "workbuddy-ai")
+    stdout = ""
+    if is_workbuddy:
         old = os.environ.get("WORKBUDDY_BUDGET_SECONDS")
         os.environ["WORKBUDDY_BUDGET_SECONDS"] = str(budget)
         try:
@@ -4053,14 +4081,23 @@ def _retry_service_action(kind, action, elapsed):
                 os.environ.pop("WORKBUDDY_BUDGET_SECONDS", None)
             else:
                 os.environ["WORKBUDDY_BUDGET_SECONDS"] = old
-        payload = (Api._parse_payload(stdout or "")
-                   or _last_log_payload(kind) or {})
     else:
         try:
             code = _run_side_once(kind, action, budget=budget)
         except Exception as exc:
             return 1, "重试异常：%s: %s" % (type(exc).__name__, exc)
-        payload = _last_log_payload(kind) or {}
+    if _idle_skipped(kind):
+        # 空闲冷却把重试挡下时退出码也是 0，不能当成恢复成功。
+        return None, "重试被空闲去重冷却跳过，未实际执行"
+    payload = _last_log_payload(kind) or {}
+    if stdout:
+        payload = Api._parse_payload(stdout) or payload
+    if _service_run_skipped(kind, code, stdout, started_at):
+        return None, "重试被另一签到进程占用，未实际执行"
+    retry_failure = _service_failure(kind, code, stdout, started_at)
+    if retry_failure is not None and not retry_failure.get("degraded"):
+        # 以 0 退出但 result 仍是 AUTH_ERROR / ERROR 时不能算恢复成功。
+        return None, _retry_text(code, payload or retry_failure)
     return code, _retry_text(code, payload)
 
 
@@ -4156,6 +4193,16 @@ def _write_service_alert(record):
         return None
 
 
+def _clear_service_alert(kind):
+    """计划任务再次成功时清掉旧失败记录，避免过期提示长期挂在卡片上。"""
+    try:
+        import win_service
+        if win_service.clear_alert(_diag_dir(), kind):
+            _trace("计划任务 %s 已恢复正常，清除旧失败记录" % kind)
+    except Exception as exc:
+        _trace("清除失败记录失败: %r" % (exc,))
+
+
 def _log_recovery(kind, record):
     """把自愈过程写进对应产品的日志，界面日志面板能直接看到。"""
     lines = ["【自动恢复】计划任务失败：%s" % record.get("report", "")]
@@ -4181,17 +4228,21 @@ def _log_recovery(kind, record):
 
 def _handle_service_failure(kind, action, code, stdout, elapsed):
     """失败后的固定动作；返回最终退出码（重试成功则算成功）。"""
-    failure = _service_failure(kind, code, stdout)
-    if failure is None:
-        return code
-
-    if failure.get("degraded"):
-        # 签到已经成功，只是成长中心之类的附加任务没做成。这类失败和凭据无关：
-        # 重导登录态、重试、弹窗都只会制造噪声（一次 403 每天白重导一次凭据，
-        # 任务计划程序里还会把当天记成失败）。留一行日志就够了。
-        _append_log("[%s] 签到已成功，附加任务未完成：%s"
-                    % (kind, failure["report"]))
+    started_at = time.time() - elapsed
+    if _service_run_skipped(kind, code, stdout, started_at):
+        # 等锁超时跳过本轮：没有产生签到结论，不能清掉尚未解决的失败记录。
         return 0
+    failure = _service_failure(kind, code, stdout, started_at)
+    if failure is None or failure.get("degraded"):
+        if failure is not None:
+            # 签到已经成功，只是成长中心之类的附加任务没做成。这类失败和凭据无关：
+            # 重导登录态、重试、弹窗都只会制造噪声（一次 403 每天白重导一次凭据，
+            # 任务计划程序里还会把当天记成失败）。留一行日志就够了。
+            _append_log("[%s] 签到已成功，附加任务未完成：%s"
+                        % (kind, failure["report"]))
+        # 本轮签到成功：之前留下的失败记录已经过期，不再让红色提示常驻。
+        _clear_service_alert(kind)
+        return code if failure is None else 0
 
     record = {"kind": kind,
               "task": SERVICE_TASK_NAME.get(kind, ""),
